@@ -23,6 +23,7 @@ from backend.core.history import HistoryStore, start_readd, refresh_in_flight, I
 from backend.api.tautulli import TautulliAPI
 from backend.api.radarr import RadarrAPI
 from backend.api.sonarr import SonarrAPI
+from backend.api.plex import PlexAPI
 from backend.utils.logging_config import setup_logging
 
 setup_logging()
@@ -377,11 +378,73 @@ def _add_play(movie_watch: dict, show_watch: dict, r: Dict[str, Any]) -> None:
             continue
         entry = target.get(k)
         if entry is None:
-            target[k] = {'last_played': date, 'play_count': 1}
-        else:
-            if date > (entry['last_played'] or 0):
-                entry['last_played'] = date
-            entry['play_count'] += 1
+            entry = target[k] = {'last_played': date, 'play_count': 0, 'plays': set()}
+        elif date > (entry['last_played'] or 0):
+            entry['last_played'] = date
+        entry['plays'].add(_play_key(r))
+        entry['play_count'] = len(entry['plays'])
+
+
+def _merge_watch(watch_map: Dict[str, Any], keys) -> Dict[str, Any]:
+    """Combine the watch entries for all of an item's title keys. One play is stored
+    under several keys, so plays are unioned by identity rather than added up."""
+    entries = [watch_map[k] for k in keys if k and k in watch_map]
+    if not entries:
+        return {}
+    return {'last_played': max((e['last_played'] or 0) for e in entries) or None,
+            'play_count': len(set().union(*(e['plays'] for e in entries)))}
+
+
+# Plays are logged under Plex's title, which can differ from Radarr/Sonarr's for the
+# same item ("F1: The Movie" / "F1"). Without Plex's title those plays don't join and
+# a watched item looks unwatched, so a catalog is never built without this map: on
+# failure the last good copy is used, and with no copy the error propagates.
+_PLEX_CACHE: Dict[str, Any] = {"loaded": 0.0, "titles": None}
+_PLEX_LOCK = threading.Lock()
+_PLEX_TTL_SECONDS = 600
+
+
+def _read_plex_token() -> Optional[str]:
+    path = os.environ.get('PLEX_TOKEN_FILE')
+    if not path:
+        return None
+    with open(path, 'r', encoding='utf-8') as f:
+        for line in f:
+            name, sep, value = line.strip().partition('=')
+            if sep and name == 'PLEX_TOKEN':
+                return value.strip() or None
+    return None
+
+
+def _load_plex_titles() -> Dict[str, Dict[str, set]]:
+    """{'movie': {guid: titles}, 'show': {guid: titles}} from Plex, cached briefly."""
+    with _PLEX_LOCK:
+        c = _PLEX_CACHE
+        if c['titles'] is not None and time.time() - c['loaded'] < _PLEX_TTL_SECONDS:
+            return c['titles']
+        try:
+            url = os.environ.get('PLEX_URL')
+            token = _read_plex_token()
+            if not url or not token:
+                raise RuntimeError("PLEX_URL and PLEX_TOKEN_FILE must be set")
+            c['titles'] = PlexAPI(url, token).get_titles_by_guid()
+            c['loaded'] = time.time()
+            logger.info(f"Loaded Plex titles: {len(c['titles']['movie'])} movie ids, "
+                        f"{len(c['titles']['show'])} show ids")
+        except Exception as e:
+            if c['titles'] is None:
+                raise RuntimeError(f"Could not read titles from Plex: {e}") from e
+            logger.warning(f"Plex title refresh failed, keeping the last good copy: {e}")
+        return c['titles']
+
+
+def _plex_title_keys(plex_titles: Dict[str, set], tmdb=None, tvdb=None, imdb=None) -> set:
+    """Title keys for every title Plex has under any of this item's external ids."""
+    keys: set = set()
+    for guid in (tmdb and f"tmdb://{tmdb}", tvdb and f"tvdb://{tvdb}", imdb and f"imdb://{imdb}"):
+        for title in plex_titles.get(guid, ()) if guid else ():
+            keys |= _sonarr_radarr_title_keys(title)
+    return keys
 
 
 # Tautulli's play log only grows, and re-reading all of it costs several seconds
@@ -548,6 +611,10 @@ def _watch_warmer() -> None:
     except Exception as e:
         logger.warning(f"Startup Tautulli history warm-up failed (will load on demand): {e}")
     try:
+        _load_plex_titles()
+    except Exception as e:
+        logger.warning(f"Startup Plex title warm-up failed (will load on demand): {e}")
+    try:
         _warm_show_quality()
     except Exception as e:
         logger.warning(f"Show quality warm-up failed (will load on demand): {e}")
@@ -568,13 +635,13 @@ def _watch_warmer() -> None:
             logger.warning(f"Background show quality refresh failed: {e}")
 
 
-def watch_for(lib: str, title: str) -> Dict[str, Any]:
-    """Cached watch data for one title (for the removal-history record)."""
+def watch_for(lib: str, record: Dict[str, Any]) -> Dict[str, Any]:
+    """Cached watch data for one captured item (for the removal-history record)."""
     target = _WATCH_CACHE['movie' if lib == 'movie' else 'show'] or {}
-    for k in _sonarr_radarr_title_keys(title or ''):
-        if k in target:
-            return target[k]
-    return {}
+    plex_titles = (_PLEX_CACHE['titles'] or {}).get(lib) or {}
+    keys = _sonarr_radarr_title_keys(record.get('title') or '') | _plex_title_keys(
+        plex_titles, record.get('tmdb_id'), record.get('tvdb_id'), record.get('imdb_id'))
+    return _merge_watch(target, keys)
 
 
 _SOURCE_RANK = {'Remux': 5, 'BluRay': 4, 'WEB': 3, 'TV': 2, 'DVD': 1}
@@ -674,14 +741,9 @@ def _warm_show_quality() -> None:
                                 for s in series if (s.get('statistics') or {}).get('sizeOnDisk')])
 
 
-def _catalog_item(lib, arr_id, title, year, size, added_iso, genres, rating, audience, clean_title, watch_map, poster=None, quality=None):
+def _catalog_item(lib, arr_id, title, year, size, added_iso, genres, rating, audience, clean_title, watch_map, poster=None, quality=None, plex_keys=frozenset()):
     """Assemble one catalog item (Radarr/Sonarr fields + joined Tautulli watch data)."""
-    watch = None
-    for k in _sonarr_radarr_title_keys(title or '', clean_title):
-        if k in watch_map:
-            watch = watch_map[k]
-            break
-    watch = watch or {}
+    watch = _merge_watch(watch_map, _sonarr_radarr_title_keys(title or '', clean_title) | set(plex_keys))
     return {
         'library_type': lib,
         'library_name': 'Movies' if lib == 'movie' else 'TV Shows',
@@ -719,12 +781,14 @@ def _build_catalog(config: Dict[str, Any]) -> tuple:
         except Exception as e:
             return None, e
 
-    # Tautulli, Radarr and Sonarr are independent - fetch them concurrently.
-    with ThreadPoolExecutor(max_workers=3) as pool:
+    # Tautulli, Plex, Radarr and Sonarr are independent - fetch them concurrently.
+    with ThreadPoolExecutor(max_workers=4) as pool:
         f_watch = pool.submit(_load_watch_map, config)
+        f_plex = pool.submit(_load_plex_titles)
         f_movies = pool.submit(fetch, lambda: RadarrAPI(config['radarr']['url'], config['radarr']['api_key']).get_movies()) if want_movies else None
         f_series = pool.submit(fetch, lambda: SonarrAPI(config['sonarr']['url'], config['sonarr']['api_key']).get_series()) if want_shows else None
         movie_watch, show_watch = f_watch.result()
+        plex_titles = f_plex.result()
         movies, movies_err = f_movies.result() if f_movies else (None, None)
         series, series_err = f_series.result() if f_series else (None, None)
 
@@ -746,7 +810,8 @@ def _build_catalog(config: Dict[str, Any]) -> tuple:
                     _arr_rating(mv.get('ratings'), ('imdb', 'tmdb', 'trakt')),
                     _arr_rating(mv.get('ratings'), ('tmdb', 'trakt', 'imdb')),
                     mv.get('cleanTitle'), movie_watch, poster_url(mv.get('images')),
-                    _quality_info((mv.get('movieFile') or {}).get('quality'), (mv.get('movieFile') or {}).get('mediaInfo'))))
+                    _quality_info((mv.get('movieFile') or {}).get('quality'), (mv.get('movieFile') or {}).get('mediaInfo')),
+                    plex_keys=_plex_title_keys(plex_titles['movie'], tmdb=mv.get('tmdbId'), imdb=mv.get('imdbId'))))
             logger.info(f"Radarr catalog: {sum(1 for i in items if i['library_type']=='movie')} movies with files")
         except Exception as e:
             logger.warning(f"Could not load Radarr catalog: {e}")
@@ -764,7 +829,8 @@ def _build_catalog(config: Dict[str, Any]) -> tuple:
                 items.append(_catalog_item(
                     'show', sr.get('id'), sr.get('title'), sr.get('year'), size,
                     sr.get('added'), sr.get('genres'), rv, rv,
-                    sr.get('cleanTitle'), show_watch, poster_url(sr.get('images'))))
+                    sr.get('cleanTitle'), show_watch, poster_url(sr.get('images')),
+                    plex_keys=_plex_title_keys(plex_titles['show'], tmdb=sr.get('tmdbId'), tvdb=sr.get('tvdbId'), imdb=sr.get('imdbId'))))
             logger.info(f"Sonarr catalog: {sum(1 for i in items if i['library_type']=='show')} series with files")
         except Exception as e:
             logger.warning(f"Could not load Sonarr catalog: {e}")

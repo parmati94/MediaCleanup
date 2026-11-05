@@ -58,6 +58,7 @@ MediaCleanup helps you reclaim disk space by identifying and removing unwatched 
 ### Prerequisites
 - Docker and Docker Compose installed
 - Running Tautulli instance with API access
+- Plex Media Server: its titles link plays to Radarr/Sonarr items, and removal lists won't load without it. Set `PLEX_URL`, and put `PLEX_TOKEN=<token>` in the file mounted at `/run/secrets/plex-token`
 - Radarr and/or Sonarr instances (for media removal)
 - Tautulli file size calculation enabled (optional but recommended)
 

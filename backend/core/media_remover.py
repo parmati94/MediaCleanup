@@ -213,7 +213,7 @@ class MediaRemover:
 
         With a HistoryStore, each item is snapshotted (metadata, re-add spec and the
         on-disk release with its tracker links) BEFORE the delete - Radarr/Sonarr drop
-        an item's history when it is deleted. `watch(lib, title)` returns watch
+        an item's history when it is deleted. `watch(lib, record)` returns watch
         data (last_played/play_count) to record why it went. `progress(handle, ok)`
         is called with ok=None when an item starts and True/False when it's done.
         """
@@ -239,7 +239,7 @@ class MediaRemover:
             except Exception as e:
                 logging.warning(f"Could not capture {lib} {arr_id} for removal history: {e}")
                 record = minimal_record(lib, arr_id, e)
-            seen = watch(lib, record.get('title')) if watch else {}
+            seen = watch(lib, record) if watch else {}
             record.update(last_played=seen.get('last_played'), play_count=seen.get('play_count', 0))
             logging.info(f"Captured '{record.get('title')}' for removal history "
                          f"({len(record.get('releases') or [])} original release(s))")

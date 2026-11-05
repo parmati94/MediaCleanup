@@ -10,6 +10,7 @@ services:
       - ./data/config.yaml:/app/data/config.yaml
       - ./logs:/app/logs
       - ./data/history:/app/data/history
+      - ${PLEX_TOKEN_PATH:-./data/.plex-token}:/run/secrets/plex-token:ro
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost/health"]
@@ -20,3 +21,5 @@ services:
     environment:
       - TZ=America/New_York
       - LOG_LEVEL=info
+      - PLEX_URL=${PLEX_URL:-http://localhost:32400}
+      - PLEX_TOKEN_FILE=/run/secrets/plex-token
