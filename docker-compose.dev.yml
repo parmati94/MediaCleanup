@@ -1,0 +1,29 @@
+name: mediacleanup-dev
+# Preview the working tree beside the production container. Copy this to
+# docker-compose.local.yml (gitignored) and fill in your Plex URL and token path.
+# Seed ./data (gitignored) from your live copy so the preview has real settings:
+#   cp <live>/config.yaml data/ && cp -r <live>/history data/
+# Run with:  docker compose -f docker-compose.local.yml up -d --build
+services:
+  media-cleanup:
+    image: mediacleanup:dev
+    build: .
+    container_name: media-cleanup-dev
+    ports:
+      # 5180 belongs to the production container; dev sits beside it on 5181 so
+      # both can run at once.
+      - "5181:80"
+    volumes:
+      - ./data/config.yaml:/app/data/config.yaml
+      - ./data/history:/app/data/history
+      - ./logs:/app/logs
+      # ⚠️ REPLACE with the file holding your Plex token.
+      - /path/to/plex-token:/run/secrets/plex-token:ro
+    environment:
+      - TZ=America/New_York
+      - LOG_LEVEL=info
+      # Every removal is simulated, whatever config.yaml says.
+      - FORCE_DRY_RUN=true
+      # ⚠️ REPLACE with your Plex server URL.
+      - PLEX_URL=http://localhost:32400
+      - PLEX_TOKEN_FILE=/run/secrets/plex-token

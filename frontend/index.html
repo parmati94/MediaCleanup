@@ -62,7 +62,7 @@
         
         {{> header}}
         
-        <main class="container mx-auto px-4 py-6" :class="(currentTab === 'removal' && selectedCandidates.length) || (currentTab === 'requests' && scenSelected.length) ? 'pb-28' : ''">
+        <main class="container mx-auto px-4 py-6" :class="removalSelectionCount() ? 'pb-28' : ''">
             <!-- Dashboard Tab -->
             <div x-show="currentTab === 'dashboard'" x-cloak>
                 {{> dashboard-tab}}
@@ -73,14 +73,15 @@
                 {{> analysis-tab}}
             </div>
 
-            <!-- Removal Tab -->
+            <!-- Removal Tab: two sub-tabs, each with its own filters and selection -->
             <div x-show="currentTab === 'removal'" x-cloak>
-                {{> removal-tab}}
-            </div>
-
-            <!-- Request cleanup Tab -->
-            <div x-show="currentTab === 'requests'" x-cloak>
-                {{> requests-tab}}
+                {{> removal-subtabs}}
+                <div x-show="removalView === 'titles'">
+                    {{> removal-tab}}
+                </div>
+                <div x-show="removalView === 'requests'" x-cloak>
+                    {{> requests-tab}}
+                </div>
             </div>
 
             <!-- Removed (history) Tab -->
@@ -92,6 +93,8 @@
         {{> settings-modal}}
 
         {{> filters-drawer}}
+
+        {{> rules-drawer}}
 
         {{> confirm-dialog}}
 

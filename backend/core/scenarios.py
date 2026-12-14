@@ -127,11 +127,6 @@ def _ago(now: int, epoch: Optional[int]) -> str:
     return 'today' if d == 0 else f'{d}d ago'
 
 
-def _names(target: _Target, who: Iterable[Any]) -> str:
-    names = sorted({target.names.get(u, 'someone') for u in who}, key=str.lower)
-    return names[0] if len(names) == 1 else ', '.join(names[:-1]) + ' and ' + names[-1]
-
-
 def judge(target: _Target, plays: List[Dict[str, Any]], unit_count: int, available_at: Optional[int],
           active_users: Set[int], owner_id: Optional[int], settings: Dict[str, Any], now: int,
           unit: str, show_plays: Iterable[Dict[str, Any]] = ()) -> Optional[Dict[str, Any]]:
@@ -163,9 +158,9 @@ def judge(target: _Target, plays: List[Dict[str, Any]], unit_count: int, availab
 
     rule = settings['requester_gone']
     if rule['enabled'] and target.requesters and not active_req:
-        watched = ' (they had watched some of it)' if viewers else ''
+        n = len(real)
         return {**info, 'rule': 'requester_gone',
-                'reason': f"Requested by {_names(target, target.requesters)}, who no longer has Plex access{watched}; nobody else played it"}
+                'reason': f"no Plex access · {n} play{'' if n == 1 else 's'}"}
 
     rule = settings['requester_finished']
     if rule['enabled'] and active_req and last_play and now - last_play >= rule['days_since_last_play'] * DAY:
@@ -175,34 +170,32 @@ def judge(target: _Target, plays: List[Dict[str, Any]], unit_count: int, availab
             return len({p['episode'] for p in plays
                         if p['user'] == u and (p['pct'] >= watched_pct or p['watched'] >= 1)})
         if unit_count and all(done(u) * 100 >= rule['finished_pct'] * unit_count for u in active_req):
-            what = 'watched it' if unit == 'movie' else 'finished the season'
+            what = 'watched' if unit == 'movie' else f"{min(done(u) for u in active_req)}/{unit_count} eps"
             return {**info, 'rule': 'requester_finished',
-                    'reason': f"{_names(target, active_req)} {what}, last played {_ago(now, last_play)}; nobody else played it"}
+                    'reason': f"{what} · last play {_ago(now, last_play)}"}
 
     rule = settings['never_started']
     if rule['enabled'] and not viewers and not show_watchers:
         since = max(filter(None, (available_at, target.requested_at)), default=None)
         if since and now - since >= rule['days_available'] * DAY:
             return {**info, 'rule': 'never_started',
-                    'reason': f"Requested by {_names(target, target.requesters)}; available for {(now - since) // DAY}d and nobody has played it"}
+                    'reason': f"0 plays · {(now - since) // DAY}d available"}
     return None
 
 
 def _series_reason(seasons: List[Dict[str, Any]], rules: Set[str], now: int) -> str:
     """One line for a whole-series removal (per-season reasons go in 'details')."""
     n = len(seasons)
-    every = 'its only season' if n == 1 else f'all {n} seasons'
-    names = sorted({r for c in seasons for r in c['requesters']}, key=str.lower)
-    who = names[0] if len(names) == 1 else ', '.join(names[:-1]) + ' and ' + names[-1]
+    count = f"{n} season{'' if n == 1 else 's'}"
     last = max(filter(None, (c['last_played'] for c in seasons)), default=None)
     if rules == {'requester_finished'}:
-        return f"{who} finished {every}, last played {_ago(now, last)}; nobody else played any of it"
+        return f"{n}/{n} seasons · last play {_ago(now, last)}"
     if rules == {'never_started'}:
-        return f"Requested by {who}; nobody has played {every}"
+        return f"0 plays · {count}"
     if rules == {'requester_gone'}:
-        return f"Requested by {who}, who no longer has Plex access; nobody else played {every}"
+        return f"no Plex access · {count}"
     labels = {'requester_finished': 'finished', 'never_started': 'never started', 'requester_gone': 'requester left'}
-    return f"{every.capitalize()} qualify: " + ', '.join(f"S{c['season']} {labels[c['rule']]}" for c in seasons)
+    return ' · '.join(f"S{c['season']} {labels[c['rule']]}" for c in seasons)
 
 
 def _protected(title: str, keywords: Iterable[str]) -> bool:

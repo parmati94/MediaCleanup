@@ -1,0 +1,148 @@
+<!-- Request rules (Removal > Requests) — right-side slide-over drawer -->
+<div x-show="rulesOpen" x-cloak class="fixed inset-0 z-50 overflow-hidden"
+     x-transition:leave="duration-500"
+     @keydown.escape.window="closeRules()">
+    <div x-show="rulesOpen"
+         class="absolute inset-0 bg-black/50"
+         @click="closeRules()"
+         x-transition:enter="transition-opacity ease-out duration-500"
+         x-transition:enter-start="opacity-0" x-transition:enter-end="opacity-100"
+         x-transition:leave="transition-opacity ease-in duration-400"
+         x-transition:leave-start="opacity-100" x-transition:leave-end="opacity-0"></div>
+    <div class="absolute inset-y-0 right-0 flex max-w-full">
+        <div x-show="rulesOpen"
+             class="w-screen max-w-md bg-white dark:bg-gray-800 shadow-2xl flex flex-col h-full drawer-panel"
+             x-transition:enter="transform transition duration-500 drawer-ease-out"
+             x-transition:enter-start="translate-x-full" x-transition:enter-end="translate-x-0"
+             x-transition:leave="transform transition duration-400 drawer-ease-in"
+             x-transition:leave-start="translate-x-0" x-transition:leave-end="translate-x-full">
+
+            <!-- Header -->
+            <div class="flex items-center justify-between px-6 py-4 border-b border-gray-200 dark:border-gray-700">
+                <div class="flex items-center gap-2">
+                    <svg class="w-5 h-5 text-primary-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 4a1 1 0 011-1h16a1 1 0 011 1v2a1 1 0 01-.293.707L14 13.414V19a1 1 0 01-.553.894l-4 2A1 1 0 018 21v-7.586L3.293 6.707A1 1 0 013 6V4z"></path>
+                    </svg>
+                    <h2 class="text-xl font-bold text-gray-900 dark:text-white">Request rules</h2>
+                </div>
+                <button @click="closeRules()" class="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 transition" aria-label="Close">
+                    <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path>
+                    </svg>
+                </button>
+            </div>
+
+            <template x-if="scenRules">
+                <div class="flex-1 overflow-y-auto px-6 py-5 space-y-5" @input.debounce.450ms="refreshRulesPreview()" @change="refreshRulesPreview()">
+
+                    <!-- Live impact preview -->
+                    <div class="rounded-lg border border-primary-200 dark:border-primary-900/40 bg-primary-50/60 dark:bg-primary-900/10 p-4">
+                        <div class="flex items-start justify-between gap-4">
+                            <div>
+                                <div class="eyebrow text-primary-700 dark:text-primary-300">Would flag for removal</div>
+                                <div class="mt-1 flex items-baseline gap-2">
+                                    <span class="text-2xl font-bold num text-gray-900 dark:text-white" x-text="scenPreview?.configured ? scenPreview.count : '—'"></span>
+                                    <span class="text-sm text-gray-500">items</span>
+                                    <span x-show="scenPreviewLoading" class="text-xs text-primary-500 animate-pulse">updating…</span>
+                                </div>
+                            </div>
+                            <div class="text-right">
+                                <div class="eyebrow text-primary-700 dark:text-primary-300">Reclaimable</div>
+                                <div class="mt-1 text-2xl font-bold num text-gray-900 dark:text-white" x-text="scenPreview?.configured ? formatFileSize(scenPreview.reclaimable) : '—'"></div>
+                            </div>
+                        </div>
+                        <div class="mt-3 pt-3 border-t border-primary-200/70 dark:border-primary-900/40 space-y-1 text-xs text-gray-600 dark:text-gray-400" x-show="scenPreview?.summary">
+                            <template x-for="key in ['requester_finished', 'never_started', 'requester_gone', 'mixed']" :key="key">
+                                <div class="flex justify-between gap-2" x-show="key !== 'mixed' || scenPreview?.summary?.[key]?.count">
+                                    <span x-text="scenRuleLabel(key)"></span>
+                                    <span class="num"><span x-text="scenPreview?.summary?.[key]?.count || 0"></span> &middot; <span x-text="formatFileSize(scenPreview?.summary?.[key]?.bytes || 0)"></span></span>
+                                </div>
+                            </template>
+                        </div>
+                    </div>
+
+                    <p class="text-sm text-gray-500 dark:text-gray-400">These rules decide what shows under <span class="font-medium">Removal &rsaquo; Requests</span>. Shows are judged one season at a time.</p>
+
+                    <!-- Rules -->
+                    <div class="space-y-3">
+                        <label class="block p-3 rounded-lg border border-gray-200 dark:border-gray-700">
+                            <span class="flex items-center gap-2 font-semibold text-sm text-gray-800 dark:text-gray-200">
+                                <input type="checkbox" x-model="scenRules.requester_finished.enabled" class="rounded border-gray-300 text-primary-600 focus:ring-primary-500">
+                                Requester finished
+                            </span>
+                            <span class="block mt-2 text-xs text-gray-500 dark:text-gray-400 leading-relaxed">
+                                Every requester watched at least
+                                <input type="number" min="1" max="100" x-model.number="scenRules.requester_finished.finished_pct" class="input-field inline-block w-16 py-0.5 px-1.5 text-xs">%
+                                of it, nobody else played it, and the last play was
+                                <input type="number" min="0" x-model.number="scenRules.requester_finished.days_since_last_play" class="input-field inline-block w-16 py-0.5 px-1.5 text-xs">+ days ago.
+                            </span>
+                        </label>
+                        <label class="block p-3 rounded-lg border border-gray-200 dark:border-gray-700">
+                            <span class="flex items-center gap-2 font-semibold text-sm text-gray-800 dark:text-gray-200">
+                                <input type="checkbox" x-model="scenRules.never_started.enabled" class="rounded border-gray-300 text-primary-600 focus:ring-primary-500">
+                                Never started
+                            </span>
+                            <span class="block mt-2 text-xs text-gray-500 dark:text-gray-400 leading-relaxed">
+                                Nobody has played any of it
+                                <input type="number" min="1" x-model.number="scenRules.never_started.days_available" class="input-field inline-block w-16 py-0.5 px-1.5 text-xs">+ days after it arrived.
+                            </span>
+                        </label>
+                        <label class="block p-3 rounded-lg border border-gray-200 dark:border-gray-700">
+                            <span class="flex items-center gap-2 font-semibold text-sm text-gray-800 dark:text-gray-200">
+                                <input type="checkbox" x-model="scenRules.requester_gone.enabled" class="rounded border-gray-300 text-primary-600 focus:ring-primary-500">
+                                Requester left
+                            </span>
+                            <span class="block mt-2 text-xs text-gray-500 dark:text-gray-400 leading-relaxed">
+                                Everyone who requested it no longer has Plex access, and nobody else played it.
+                            </span>
+                        </label>
+                    </div>
+
+                    <!-- Shared settings -->
+                    <div class="border-t border-gray-200 dark:border-gray-700 pt-4 space-y-3">
+                        <div class="eyebrow">Applies to every rule</div>
+                        <template x-for="f in [
+                            {k: 'active_show_days', l: 'Others active within', u: 'days', h: 'Skip a season while anyone else has played the show this recently.', max: null},
+                            {k: 'min_play_pct', l: 'Ignore plays under', u: '%', h: 'Accidental starts don\'t count.', max: 100},
+                            {k: 'watched_pct', l: 'Episode watched at', u: '%', h: 'How far in a play counts as watched.', max: 100}]" :key="f.k">
+                            <div>
+                                <div class="flex items-center justify-between gap-3">
+                                    <label class="text-sm font-medium text-gray-700 dark:text-gray-300" x-text="f.l"></label>
+                                    <span class="flex items-center gap-1.5 text-sm text-gray-500">
+                                        <input type="number" min="0" :max="f.max" x-model.number="scenRules[f.k]" class="input-field w-20 py-1 text-right num">
+                                        <span class="w-8" x-text="f.u"></span>
+                                    </span>
+                                </div>
+                                <p class="text-xs text-gray-500 mt-0.5" x-text="f.h"></p>
+                            </div>
+                        </template>
+                        <p class="text-xs text-gray-500 dark:text-gray-400">
+                            If every season on disk qualifies, the whole series is removed so Sonarr stops fetching new ones
+                            (unless it's still airing and its requester is watching).
+                        </p>
+                    </div>
+
+                    <!-- Shared protections (read-only here) -->
+                    <div class="border-t border-gray-200 dark:border-gray-700 pt-4">
+                        <div class="eyebrow mb-1.5">Always protected</div>
+                        <div class="flex flex-wrap gap-1.5" x-show="config?.media?.filters?.protected_keywords?.length">
+                            <template x-for="kw in config?.media?.filters?.protected_keywords || []" :key="kw">
+                                <span class="pill" x-text="kw"></span>
+                            </template>
+                        </div>
+                        <p class="text-xs text-gray-500 mt-1.5">
+                            <span x-show="!config?.media?.filters?.protected_keywords?.length">No protected keywords. </span>
+                            Protected keywords apply to both lists. Edit them under Unwatched titles &rsaquo; Edit filters.
+                        </p>
+                    </div>
+                </div>
+            </template>
+
+            <!-- Footer -->
+            <div class="flex justify-end gap-3 px-6 py-4 border-t border-gray-200 dark:border-gray-700">
+                <button @click="closeRules()" class="btn-secondary">Cancel</button>
+                <button @click="saveScenarioRules()" class="btn-primary">Save rules</button>
+            </div>
+        </div>
+    </div>
+</div>

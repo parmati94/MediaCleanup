@@ -1,4 +1,4 @@
-<!-- Removal Filters — right-side slide-over drawer -->
+<!-- Title filters (Removal > Unwatched titles) — right-side slide-over drawer -->
 <div x-show="filtersOpen" x-cloak class="fixed inset-0 z-50 overflow-hidden"
      x-transition:leave="duration-500"
      @keydown.escape.window="filtersOpen = false">
@@ -23,7 +23,7 @@
                     <svg class="w-5 h-5 text-primary-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 4a1 1 0 011-1h16a1 1 0 011 1v2a1 1 0 01-.293.707L14 13.414V19a1 1 0 01-.553.894l-4 2A1 1 0 018 21v-7.586L3.293 6.707A1 1 0 013 6V4z"></path>
                     </svg>
-                    <h2 class="text-xl font-bold text-gray-900 dark:text-white">Removal Filters</h2>
+                    <h2 class="text-xl font-bold text-gray-900 dark:text-white">Title filters</h2>
                 </div>
                 <button @click="filtersOpen = false" class="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 transition" aria-label="Close">
                     <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -58,7 +58,7 @@
                         </div>
                     </div>
 
-                    <p class="text-sm text-gray-500 dark:text-gray-400">These filters decide what counts as a removal candidate everywhere &mdash; the dashboard and the removal list.</p>
+                    <p class="text-sm text-gray-500 dark:text-gray-400">These filters decide which titles show under <span class="font-medium">Removal &rsaquo; Unwatched titles</span>. The dashboard&rsquo;s reclaimable figure uses them too. Request cleanup has its own rules.</p>
 
                     <!-- Media type -->
                     <div>

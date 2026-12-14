@@ -1,0 +1,18 @@
+<!-- Removal sub-tabs: two ways of finding candidates, each with its own filters and selection -->
+<div class="mb-4 flex flex-wrap items-center gap-3">
+    <div class="inline-flex p-1 rounded-xl bg-gray-200/70 dark:bg-gray-800/80" role="tablist">
+        <template x-for="v in [{k: 'titles', l: 'Unwatched titles'}, {k: 'requests', l: 'Requests'}]" :key="v.k">
+            <button type="button" role="tab" @click="removalView = v.k" :aria-selected="removalView === v.k"
+                    class="inline-flex items-center gap-2 px-4 py-1.5 rounded-lg text-sm font-medium transition"
+                    :class="removalView === v.k ? 'bg-white dark:bg-gray-900 text-gray-900 dark:text-white shadow-sm' : 'text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-gray-200'">
+                <span x-text="v.l"></span>
+                <span class="num text-xs px-1.5 py-px rounded-full"
+                      :class="removalView === v.k ? 'bg-primary-600/10 text-primary-700 dark:text-primary-300' : 'bg-gray-300/60 dark:bg-gray-700 text-gray-600 dark:text-gray-300'"
+                      x-show="v.k === 'titles' ? candidates : scen?.candidates"
+                      x-text="v.k === 'titles' ? (candidates?.length || 0) : (scen?.candidates?.length || 0)"></span>
+            </button>
+        </template>
+    </div>
+    <p class="text-xs text-gray-500 dark:text-gray-400"
+       x-text="removalView === 'titles' ? 'Whole titles nobody has watched lately.' : 'Requested titles and seasons that only their requester cared about.'"></p>
+</div>

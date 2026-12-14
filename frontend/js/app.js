@@ -19,7 +19,7 @@ window.Alpine = Alpine;
 function appData() {
     return {
         currentTab: 'dashboard',
-        tabs: [['dashboard', 'Dashboard'], ['analysis', 'Analysis'], ['removal', 'Removal'], ['requests', 'Requests'], ['removed', 'Removed']],
+        tabs: [['dashboard', 'Dashboard'], ['analysis', 'Analysis'], ['removal', 'Removal'], ['removed', 'Removed']],
         historySummary: null,
         analysisSection: 'space-consumers',
         loading: false,
@@ -60,7 +60,10 @@ function appData() {
             { key: 'file_size', label: 'Size', cls: 'hidden sm:table-cell text-right' },
         ],
         hiddenColumns: [],
-        // --- Request cleanup (Requests tab) ---
+        // Removal has two sub-tabs, each with its own filters and selection:
+        // 'titles' (unwatched titles) and 'requests' (request cleanup).
+        removalView: 'titles',
+        // --- Request cleanup (Removal > Requests) ---
         scen: null,
         scenLoading: false,
         scenRule: 'all',
@@ -68,8 +71,10 @@ function appData() {
         scenSelected: [],
         scenSort: 'file_size',
         scenSortDir: 'desc',
-        scenRulesOpen: false,
+        rulesOpen: false,
         scenRules: null,
+        scenPreview: null,
+        scenPreviewLoading: false,
         scenColumns: [
             { key: 'title', label: 'Title', cls: 'w-[30%]' },
             { key: 'rule', label: 'Why', cls: 'hidden sm:table-cell' },
@@ -142,6 +147,9 @@ function appData() {
             try { Object.keys(localStorage).filter(k => /^mc\d*_/.test(k) && !k.startsWith(`mc${this._cacheVersion}_`)).forEach(k => localStorage.removeItem(k)); } catch (e) { /* ignore */ }
             // Restore persisted state from the last session (instant, no re-fetch).
             this.currentTab = this._restore('currentTab', 'dashboard');
+            this.removalView = this._restore('removalView', 'titles');
+            if (this.currentTab === 'requests') { this.currentTab = 'removal'; this.removalView = 'requests'; }   // old top-level tab
+            if (!['titles', 'requests'].includes(this.removalView)) this.removalView = 'titles';
             this.connectionStatus = this._restore('connectionStatus', this.connectionStatus);
             this.analysis = this._restore('analysis', null);
             this.analysisAt = this._restore('analysisAt', null);
@@ -154,6 +162,7 @@ function appData() {
 
             // Keep the persisted copies in sync as state changes.
             this.$watch('currentTab', (v) => this._persist('currentTab', v));
+            this.$watch('removalView', (v) => this._persist('removalView', v));
             this.$watch('analysis', (v) => this._persist('analysis', v));
             this.$watch('candidates', (v) => this._persist('candidates', v));
             this.$watch('selectedCandidates', (v) => { if (!v.length) this.selectionOpen = false; });
@@ -161,11 +170,12 @@ function appData() {
             // Lazy-load removal candidates the first time the tab is opened (unless
             // a cached list was just restored).
             this.$watch('currentTab', (tab) => {
-                if (tab === 'removal' && this.candidates === null && !this.loadingCandidates) {
-                    this.loadCandidates();
-                }
                 if (tab === 'removed' && !this.historyLoading) this.loadHistory();
-                if (tab === 'requests' && !this.scen && !this.scenLoading) this.loadScenarios();
+                this.loadRemovalView();
+            });
+            this.$watch('removalView', () => {
+                this.selectionOpen = false;
+                this.loadRemovalView();
             });
 
             await this.loadConfig();
@@ -182,11 +192,25 @@ function appData() {
             if (!this.analysis) {
                 await this.runAnalysis(false);
             }
-            if (this.currentTab === 'removal' && this.candidates === null && !this.loadingCandidates) {
-                this.loadCandidates();
-            }
+            this.loadRemovalView();
             if (this.currentTab === 'removed') this.loadHistory();
-            if (this.currentTab === 'requests') this.loadScenarios();
+        },
+
+        // Lazy-load whichever Removal sub-tab is showing, the first time it's opened.
+        loadRemovalView() {
+            if (this.currentTab !== 'removal') return;
+            if (this.removalView === 'titles' && this.candidates === null && !this.loadingCandidates) this.loadCandidates();
+            if (this.removalView === 'requests' && !this.scen && !this.scenLoading) this.loadScenarios();
+        },
+        // The removal selection bar belongs to the sub-tab that's showing.
+        removalSelectionCount() {
+            if (this.currentTab !== 'removal') return 0;
+            return this.removalView === 'requests' ? this.scenSelected.length : this.selectedCandidates.length;
+        },
+        // Header filter button: opens the filters of the Removal sub-tab you're on.
+        openViewFilters() {
+            if (this.removalView === 'requests') this.openRules();
+            else this.openFilters();
         },
 
         // --- Request cleanup ---
@@ -207,16 +231,56 @@ function appData() {
                 this.scenLoading = false;
             }
         },
-        resetScenarioRules() {
-            this.scenRules = JSON.parse(JSON.stringify(this.scen?.settings || {}));
-            this.scenRulesOpen = false;
+        // Saved rules (not the friends-list-adjusted copy the server judged with).
+        savedRules() {
+            // scen.settings has every key (defaults filled in); config.scenarios is what's saved.
+            const base = JSON.parse(JSON.stringify(this.scen?.settings || {}));
+            for (const [k, v] of Object.entries(this.config?.scenarios || {})) {
+                base[k] = (v && typeof v === 'object') ? { ...(base[k] || {}), ...v } : v;
+            }
+            return base;
+        },
+        openRules() {
+            this.scenRules = this.savedRules();
+            this.rulesOpen = true;
+            this.refreshRulesPreview();
+        },
+        closeRules() {
+            this.rulesOpen = false;
+        },
+        async refreshRulesPreview() {
+            if (!this.scenRules || !this.scen?.configured) return;
+            this.scenPreviewLoading = true;
+            try {
+                const response = await fetch('/api/scenarios/preview', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ scenarios: this.scenRules }),
+                });
+                const data = await response.json();
+                if (data.success) this.scenPreview = data.data;
+            } catch (error) {
+                console.error('Error previewing rules:', error);
+            } finally {
+                this.scenPreviewLoading = false;
+            }
         },
         async saveScenarioRules() {
             this.config.scenarios = JSON.parse(JSON.stringify(this.scenRules));
             if (!await this.persistConfig()) return this.showError('Failed to save rules');
-            this.scenRulesOpen = false;
+            this.rulesOpen = false;
             this.showSuccess('Rules saved');
-            await this.loadScenarios(true);
+            await this.loadScenarios();
+        },
+        // One-line summary of the saved rules for the sub-tab's filter bar.
+        rulesSummary() {
+            if (!this.scen?.settings) return [];
+            const r = this.savedRules();
+            const out = [];
+            if (r.requester_finished?.enabled) out.push(`requester finished (${r.requester_finished.finished_pct}%+, ${r.requester_finished.days_since_last_play}d ago)`);
+            if (r.never_started?.enabled) out.push(`never started after ${r.never_started.days_available}d`);
+            if (r.requester_gone?.enabled) out.push('requester left');
+            return out;
         },
         scenRuleLabel(rule) {
             return { requester_finished: 'Requester finished', never_started: 'Never started', requester_gone: 'Requester left', mixed: 'Several reasons' }[rule] || rule;

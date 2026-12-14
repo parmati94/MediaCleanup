@@ -49,7 +49,11 @@ def load_config() -> Dict[str, Any]:
     """Load configuration from YAML file."""
     try:
         with open(CONFIG_PATH, 'r', encoding='utf-8') as f:
-            return yaml.safe_load(f)
+            config = yaml.safe_load(f)
+        # Dev containers set FORCE_DRY_RUN so they can never remove real media.
+        if os.environ.get('FORCE_DRY_RUN', '').lower() in ('1', 'true', 'yes'):
+            config.setdefault('safety', {})['dry_run'] = True
+        return config
     except FileNotFoundError:
         logger.warning(f"Config file not found at {CONFIG_PATH}, using defaults")
         return get_default_config()
@@ -1151,6 +1155,9 @@ def _season_added(sonarr: SonarrAPI, series: List[Dict[str, Any]]) -> Dict[int, 
     return {s['id']: (_SEASON_ADDED.get(s['id']) or (None, {}))[1] for s in series}
 
 
+# The slow part of request cleanup is gathering inputs (Seerr, Sonarr, Radarr,
+# Plex, Tautulli); judging them is quick. Inputs are cached so the rules drawer
+# can preview any settings live. Cleared ('data' = None) after every removal.
 _SCENARIO_CACHE: Dict[str, Any] = {'data': None, 'ts': 0.0}
 _SCENARIO_TTL_SECONDS = 120
 
@@ -1160,61 +1167,95 @@ def _overseerr(config: Dict[str, Any]) -> Optional[OverseerrAPI]:
     return OverseerrAPI(ov['url'], ov['api_key']) if ov.get('enabled') and ov.get('url') and ov.get('api_key') else None
 
 
+def _scenario_inputs(config: Dict[str, Any], seerr: OverseerrAPI, refresh: bool) -> Dict[str, Any]:
+    from concurrent.futures import ThreadPoolExecutor
+    cached = _SCENARIO_CACHE
+    if not refresh and cached['data'] and time.time() - cached['ts'] < _SCENARIO_TTL_SECONDS:
+        return cached['data']
+    sonarr = SonarrAPI(config['sonarr']['url'], config['sonarr']['api_key']) if config.get('sonarr', {}).get('enabled') else None
+    radarr = RadarrAPI(config['radarr']['url'], config['radarr']['api_key']) if config.get('radarr', {}).get('enabled') else None
+    users_error = None
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        f_req = pool.submit(seerr.get_requests)
+        f_series = pool.submit(sonarr.get_series) if sonarr else None
+        f_movies = pool.submit(radarr.get_movies) if radarr else None
+        f_watch = pool.submit(_load_watch_map, config)
+        f_plex = pool.submit(_load_plex_titles)
+        f_users = pool.submit(_load_plex_users)
+        requests_ = f_req.result()
+        series = f_series.result() if f_series else []
+        movies = f_movies.result() if f_movies else []
+        f_watch.result()
+        plex_titles = f_plex.result()
+        try:
+            active_users, owner_id = f_users.result()
+        except Exception as e:
+            logger.warning(f"Could not read the Plex friends list: {e}")
+            users_error = str(e)
+            active_users, owner_id = set(), None
+    wanted = {(r.get('media') or {}).get('tvdbId') for r in requests_ if r.get('type') == 'tv'}
+    season_added = _season_added(sonarr, [s for s in series if s.get('tvdbId') in wanted]) if sonarr else {}
+    inputs = {'requests': requests_, 'series': series, 'movies': movies, 'season_added': season_added,
+              'plays': list(_WATCH_CACHE.get('plays') or []), 'plex_titles': plex_titles,
+              'active_users': active_users, 'owner_id': owner_id, 'users_error': users_error,
+              'built_at': int(time.time())}
+    _SCENARIO_CACHE.update(data=inputs, ts=time.time())
+    return inputs
+
+
+def _judge_scenarios(inputs: Dict[str, Any], settings: Dict[str, Any], config: Dict[str, Any]) -> Dict[str, Any]:
+    warnings: List[str] = []
+    if inputs['users_error']:
+        # Without the friends list everyone would look gone: switch that rule off.
+        warnings.append("Couldn't read the Plex friends list, so 'Requester no longer has access' is off for now.")
+        settings = {**settings, 'requester_gone': {**settings['requester_gone'], 'enabled': False}}
+    found = scenarios.find_candidates(
+        inputs['requests'], inputs['series'], inputs['movies'], inputs['season_added'], inputs['plays'],
+        inputs['plex_titles'], inputs['active_users'], inputs['owner_id'], settings, int(time.time()),
+        protected_keywords=((config.get('media') or {}).get('filters') or {}).get('protected_keywords') or [],
+        poster=poster_url)
+    summary = {rule: {'count': 0, 'bytes': 0} for rule in (*scenarios.RULE_ORDER, 'mixed')}
+    for c in found:
+        summary[c['rule']]['count'] += 1
+        summary[c['rule']]['bytes'] += c['file_size'] or 0
+    return {"configured": True, "candidates": found, "summary": summary, "settings": settings,
+            "warnings": warnings, "requests": len(inputs['requests']), "built_at": inputs['built_at']}
+
+
 @app.get("/api/scenarios")
 def scenario_candidates(refresh: bool = False):
     """Removal candidates from the request cleanup scenarios (see core/scenarios.py)."""
-    from concurrent.futures import ThreadPoolExecutor
     config = load_config()
     settings = scenarios.settings_from(config)
     seerr = _overseerr(config)
     if not seerr:
         return {"success": True, "data": {"configured": False, "settings": settings}}
-    cached = _SCENARIO_CACHE
-    if not refresh and cached['data'] and cached.get('settings') == settings \
-            and time.time() - cached['ts'] < _SCENARIO_TTL_SECONDS:
-        return {"success": True, "data": cached['data']}
     try:
-        sonarr = SonarrAPI(config['sonarr']['url'], config['sonarr']['api_key']) if config.get('sonarr', {}).get('enabled') else None
-        radarr = RadarrAPI(config['radarr']['url'], config['radarr']['api_key']) if config.get('radarr', {}).get('enabled') else None
-        warnings: List[str] = []
-        with ThreadPoolExecutor(max_workers=6) as pool:
-            f_req = pool.submit(seerr.get_requests)
-            f_series = pool.submit(sonarr.get_series) if sonarr else None
-            f_movies = pool.submit(radarr.get_movies) if radarr else None
-            f_watch = pool.submit(_load_watch_map, config)
-            f_plex = pool.submit(_load_plex_titles)
-            f_users = pool.submit(_load_plex_users)
-            requests_ = f_req.result()
-            series = f_series.result() if f_series else []
-            movies = f_movies.result() if f_movies else []
-            f_watch.result()
-            plex_titles = f_plex.result()
-            try:
-                active_users, owner_id = f_users.result()
-            except Exception as e:
-                # Without the friends list everyone would look gone: switch that rule off.
-                logger.warning(f"Could not read the Plex friends list: {e}")
-                warnings.append("Couldn't read the Plex friends list, so 'Requester no longer has access' is off for now.")
-                settings = {**settings, 'requester_gone': {**settings['requester_gone'], 'enabled': False}}
-                active_users, owner_id = set(), None
-        wanted = {(r.get('media') or {}).get('tvdbId') for r in requests_ if r.get('type') == 'tv'}
-        season_added = _season_added(sonarr, [s for s in series if s.get('tvdbId') in wanted]) if sonarr else {}
-        plays = list(_WATCH_CACHE.get('plays') or [])
-        found = scenarios.find_candidates(
-            requests_, series, movies, season_added, plays, plex_titles, active_users, owner_id,
-            settings, int(time.time()),
-            protected_keywords=((config.get('media') or {}).get('filters') or {}).get('protected_keywords') or [],
-            poster=poster_url)
-        summary = {rule: {'count': 0, 'bytes': 0} for rule in (*scenarios.RULE_ORDER, 'mixed')}
-        for c in found:
-            summary[c['rule']]['count'] += 1
-            summary[c['rule']]['bytes'] += c['file_size'] or 0
-        data = {"configured": True, "candidates": found, "summary": summary, "settings": settings,
-                "warnings": warnings, "requests": len(requests_), "built_at": int(time.time())}
-        _SCENARIO_CACHE.update(data=data, ts=time.time(), settings=scenarios.settings_from(config))
-        return {"success": True, "data": data}
+        return {"success": True, "data": _judge_scenarios(_scenario_inputs(config, seerr, refresh), settings, config)}
     except Exception as e:
         logger.error(f"Error building request cleanup candidates: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+class ScenarioPreviewRequest(BaseModel):
+    scenarios: Dict[str, Any]
+
+
+@app.post("/api/scenarios/preview")
+def scenario_preview(request: ScenarioPreviewRequest):
+    """What unsaved request rules would flag: counts and bytes only."""
+    config = load_config()
+    seerr = _overseerr(config)
+    if not seerr:
+        return {"success": True, "data": {"configured": False}}
+    try:
+        settings = scenarios.settings_from({**config, 'scenarios': request.scenarios})
+        data = _judge_scenarios(_scenario_inputs(config, seerr, False), settings, config)
+        return {"success": True, "data": {"configured": True, "count": len(data['candidates']),
+                                          "reclaimable": sum(c['file_size'] or 0 for c in data['candidates']),
+                                          "summary": data['summary']}}
+    except Exception as e:
+        logger.error(f"Error previewing request rules: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
 
 

@@ -9,3 +9,7 @@ venv/
 .DS_Store
 data/
 logs/
+
+# Machine-specific compose override (real paths). Run with:
+#   docker compose -f docker-compose.local.yml up -d --build
+docker-compose.local.yml
