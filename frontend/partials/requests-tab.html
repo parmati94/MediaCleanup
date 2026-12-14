@@ -97,7 +97,7 @@
                         <thead class="md:sticky md:top-16 z-20 bg-white/95 dark:bg-gray-900/95 backdrop-blur">
                             <tr class="border-b border-gray-200 dark:border-gray-700">
                                 <th class="pl-3 pr-2 py-3 text-left w-8">
-                                    <input type="checkbox" @click="scenToggleAll()"
+                                    <input type="checkbox" @click="scenToggleAll(); $el.checked = scenSelected.length > 0 && scenSelected.length >= Math.min(scenFiltered().length, selectionLimit())"
                                            :checked="scenSelected.length > 0 && scenSelected.length >= Math.min(scenFiltered().length, selectionLimit())"
                                            :title="scenFiltered().length > selectionLimit() ? `Select the first ${selectionLimit()} (max per removal)` : 'Select all'"
                                            class="rounded border-gray-300 dark:border-gray-600 dark:bg-gray-800 text-primary-600 focus:ring-primary-500">
@@ -121,7 +121,7 @@
                                     :class="scenIsSelected(item.id) ? 'bg-primary-50/70 dark:bg-primary-900/15' : 'hover:bg-gray-50 dark:hover:bg-gray-800/50'"
                                     @click="scenToggle(item.id)">
                                     <td class="pl-3 pr-2 py-2">
-                                        <input type="checkbox" :checked="scenIsSelected(item.id)" @click.stop.prevent="scenToggle(item.id)"
+                                        <input type="checkbox" :checked="scenIsSelected(item.id)" @click.stop="scenToggle(item.id); $el.checked = scenIsSelected(item.id)"
                                                :class="!scenIsSelected(item.id) && scenSelected.length >= selectionLimit() ? 'opacity-40 cursor-not-allowed' : ''"
                                                class="rounded border-gray-300 dark:border-gray-600 dark:bg-gray-800 text-primary-600 focus:ring-primary-500">
                                     </td>

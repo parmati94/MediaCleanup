@@ -104,7 +104,7 @@
                         <thead class="md:sticky md:top-16 z-20 bg-white/95 dark:bg-gray-900/95 backdrop-blur">
                             <tr class="border-b border-gray-200 dark:border-gray-700">
                                 <th class="pl-3 pr-2 py-3 text-left w-8">
-                                    <input type="checkbox" @click="toggleSelectAll()"
+                                    <input type="checkbox" @click="toggleSelectAll(); $el.checked = selectedCandidates.length > 0 && selectedCandidates.length >= Math.min(filteredCandidates().length, selectionLimit())"
                                            :checked="selectedCandidates.length > 0 && selectedCandidates.length >= Math.min(filteredCandidates().length, selectionLimit())"
                                            :title="filteredCandidates().length > selectionLimit() ? `Select the first ${selectionLimit()} (max per removal)` : 'Select all'"
                                            class="rounded border-gray-300 dark:border-gray-600 dark:bg-gray-800 text-primary-600 focus:ring-primary-500">
@@ -128,7 +128,7 @@
                                     :class="isSelected(item.id) ? 'bg-primary-50/70 dark:bg-primary-900/15' : 'hover:bg-gray-50 dark:hover:bg-gray-800/50'"
                                     @click="toggleSelection(item.id)">
                                     <td class="pl-3 pr-2 py-2">
-                                        <input type="checkbox" :checked="isSelected(item.id)" @click.stop.prevent="toggleSelection(item.id)"
+                                        <input type="checkbox" :checked="isSelected(item.id)" @click.stop="toggleSelection(item.id); $el.checked = isSelected(item.id)"
                                                :class="!isSelected(item.id) && atSelectionLimit() ? 'opacity-40 cursor-not-allowed' : ''"
                                                class="rounded border-gray-300 dark:border-gray-600 dark:bg-gray-800 text-primary-600 focus:ring-primary-500">
                                     </td>
