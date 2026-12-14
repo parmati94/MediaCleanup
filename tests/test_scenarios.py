@@ -107,6 +107,28 @@ class RequesterFinished(unittest.TestCase):
         self.assertEqual(len(run([request(ALICE, tvdb=500, seasons=[1])], [series()], plays=plays)), 1)
 
 
+class PlayMatching(unittest.TestCase):
+    """Plays must reach the right show, or watched seasons look 'never started'."""
+
+    def test_show_with_two_tvdb_ids_in_plex(self):
+        # Plex lists tvdb://499 first; Sonarr knows the show as 500.
+        keys = {'show_keys': {'55': {'tvdb://499', 'tvdb://500'}}, 'movie_keys': {}}
+        out = run([request(ALICE, tvdb=500, seasons=[1])], [series()], plays=[ep(ALICE, 1, 1, 300)], keys=keys)
+        self.assertEqual(out, [])
+
+    def test_unmatched_plex_item_joins_on_title_without_year(self):
+        # Plex never matched the show (no guids); Sonarr titles it "Show (2014)".
+        plays = [ep(ALICE, 1, 1, 300, rk='999', title='Show')]
+        out = run([request(ALICE, tvdb=500, seasons=[1])], [series(title='Show (2014)')], plays=plays)
+        self.assertEqual(out, [])
+
+    def test_title_without_year_does_not_guess_between_two_shows(self):
+        shows = [series(title='Show (2014)'), series(sid=2, tvdb=600, title='Show (1975)')]
+        plays = [ep(ALICE, 1, 1, 300, rk='999', title='Show')]
+        out = run([request(ALICE, tvdb=500, seasons=[1])], shows, plays=plays)
+        self.assertEqual([c['rule'] for c in out], ['never_started'])
+
+
 class NeverStarted(unittest.TestCase):
     def test_nobody_played_it(self):
         out = run([request(ALICE, tvdb=500, seasons=[1])], [series()])

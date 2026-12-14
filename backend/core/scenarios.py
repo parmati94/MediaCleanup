@@ -66,14 +66,19 @@ def clean(title: str) -> str:
     return re.sub(r'[^a-z0-9]', '', (title or '').lower())
 
 
-def _guid_id(guids: Iterable[str], scheme: str) -> Optional[int]:
+def _guid_ids(guids: Iterable[str], scheme: str) -> Set[int]:
+    """Every id of one scheme: Plex can list two (e.g. a show with two TVDB entries)."""
+    out = set()
     for g in guids or ():
         if g.startswith(f'{scheme}://'):
             try:
-                return int(g.split('://', 1)[1])
+                out.add(int(g.split('://', 1)[1]))
             except ValueError:
-                return None
-    return None
+                pass
+    return out
+
+
+_YEAR_SUFFIX = re.compile(r'\s*\(\d{4}\)\s*$')
 
 
 def _num(v, default=0):
@@ -232,29 +237,46 @@ def find_candidates(requests: List[Dict[str, Any]], series: List[Dict[str, Any]]
                     season_targets.setdefault((media['tvdbId'], s['seasonNumber']), _Target()).add(r)
 
     # --- plays, by movie / (show, season) ---
-    show_key_ids = {rk: _guid_id(g, 'tvdb') for rk, g in (plex_keys.get('show_keys') or {}).items()}
-    movie_key_ids = {rk: _guid_id(g, 'tmdb') for rk, g in (plex_keys.get('movie_keys') or {}).items()}
-    # Fallback for plays of items Plex has since re-added under a new rating key.
+    # Plex rating key -> the library ids it stands for, kept to ids Sonarr/Radarr know.
+    known_tvdb = {s.get('tvdbId') for s in series if s.get('tvdbId')}
+    known_tmdb = {m.get('tmdbId') for m in movies if m.get('tmdbId')}
+    show_key_ids = {rk: _guid_ids(g, 'tvdb') & known_tvdb for rk, g in (plex_keys.get('show_keys') or {}).items()}
+    movie_key_ids = {rk: _guid_ids(g, 'tmdb') & known_tmdb for rk, g in (plex_keys.get('movie_keys') or {}).items()}
+    # Fallback for plays Plex can't tie to an id: items re-added under a new rating
+    # key, or never matched. Exact titles first, then titles without a "(2014)" suffix.
     show_titles: Dict[str, Optional[int]] = {}
+    loose_titles: Dict[str, Optional[int]] = {}
     for s in series:
-        for k in {clean(s.get('title')), s.get('cleanTitle')}:
-            if k:
-                # Two shows with the same title: don't guess.
-                show_titles[k] = s.get('tvdbId') if show_titles.get(k, s.get('tvdbId')) == s.get('tvdbId') else None
+        tvdb = s.get('tvdbId')
+        for table, keys in ((show_titles, {clean(s.get('title')), s.get('cleanTitle')}),
+                            (loose_titles, {clean(_YEAR_SUFFIX.sub('', s.get('title') or ''))})):
+            for k in keys:
+                if k:
+                    # Two shows with the same title: don't guess.
+                    table[k] = tvdb if table.get(k, tvdb) == tvdb else None
     movie_titles = {(clean(m.get('title')), m.get('year')): m['tmdbId'] for m in movies if m.get('tmdbId')}
+
+    def show_ids(p) -> Set[int]:
+        ids = show_key_ids.get(p['rk'])
+        if ids:
+            return ids
+        t = clean(p['title'])
+        tvdb = show_titles[t] if t in show_titles else loose_titles.get(clean(_YEAR_SUFFIX.sub('', p['title'] or '')))
+        return {tvdb} if tvdb else set()
 
     show_plays: Dict[tuple, List[Dict[str, Any]]] = {}
     all_show_plays: Dict[int, List[Dict[str, Any]]] = {}
     movie_plays: Dict[int, List[Dict[str, Any]]] = {}
     for p in plays:
         if p['kind'] == 'episode':
-            tvdb = show_key_ids.get(p['rk']) or show_titles.get(clean(p['title']))
-            if tvdb and p['season'] is not None:
+            if p['season'] is None:
+                continue
+            for tvdb in show_ids(p):
                 show_plays.setdefault((tvdb, p['season']), []).append(p)
                 all_show_plays.setdefault(tvdb, []).append(p)
         else:
-            tmdb = movie_key_ids.get(p['rk']) or movie_titles.get((clean(p['title']), p['year']))
-            if tmdb:
+            ids = movie_key_ids.get(p['rk']) or {movie_titles.get((clean(p['title']), p['year']))} - {None}
+            for tmdb in ids:
                 movie_plays.setdefault(tmdb, []).append(p)
 
     out: List[Dict[str, Any]] = []
