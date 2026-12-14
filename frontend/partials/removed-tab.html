@@ -81,6 +81,8 @@
                                 </span>
                                 <span x-show="batch.source === 'backfill'" class="text-xs px-2 py-0.5 rounded-full bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400"
                                       title="Recovered from Radarr/Sonarr backups after the fact">recovered from backups</span>
+                                <span x-show="batch.source === 'scenarios'" class="text-xs px-2 py-0.5 rounded-full bg-violet-100 text-violet-700 dark:bg-violet-900/30 dark:text-violet-300"
+                                      x-tip="'Removed from Removal › Requests'">Requests</span>
                             </div>
 
                             <div class="divide-y divide-gray-100 dark:divide-gray-800">

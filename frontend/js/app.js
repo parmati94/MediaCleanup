@@ -172,6 +172,7 @@ function appData() {
             // a cached list was just restored).
             this.$watch('currentTab', (tab) => {
                 if (tab === 'removed' && !this.historyLoading) this.loadHistory();
+                if (tab === 'dashboard' && !this.scen && !this.scenLoading) this.loadScenarios(false, true);
                 this.loadRemovalView();
             });
             this.$watch('removalView', () => {
@@ -195,6 +196,8 @@ function appData() {
             }
             this.loadRemovalView();
             if (this.currentTab === 'removed') this.loadHistory();
+            // The dashboard's request tile: fill it in the background, quietly.
+            if (this.currentTab === 'dashboard' && !this.scen && !this.scenLoading) this.loadScenarios(false, true);
         },
 
         // Lazy-load whichever Removal sub-tab is showing, the first time it's opened.
@@ -215,7 +218,7 @@ function appData() {
         },
 
         // --- Request cleanup ---
-        async loadScenarios(refresh = false) {
+        async loadScenarios(refresh = false, quiet = false) {
             this.scenLoading = true;
             try {
                 const response = await fetch('/api/scenarios' + (refresh ? '?refresh=true' : ''));
@@ -227,7 +230,7 @@ function appData() {
                 this.scenSelected = this.scenSelected.filter(id => ids.has(id));
             } catch (error) {
                 console.error('Error loading request cleanup:', error);
-                this.showError(`Failed to load request cleanup: ${error.message}`);
+                if (!quiet) this.showError(`Failed to load request cleanup: ${error.message}`);
             } finally {
                 this.scenLoading = false;
             }
@@ -293,6 +296,9 @@ function appData() {
                 never_started: 'bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300',
                 requester_gone: 'bg-rose-100 text-rose-800 dark:bg-rose-900/30 dark:text-rose-300',
             }[rule] || 'bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-300';
+        },
+        scenRuleDot(rule) {
+            return { requester_finished: 'bg-emerald-500', never_started: 'bg-amber-500', requester_gone: 'bg-rose-500' }[rule] || 'bg-gray-400';
         },
         scenRuleTabs() {
             const s = this.scen?.summary || {};
@@ -389,7 +395,7 @@ function appData() {
             const started = await this.startRemoval({
                 ids: items.map(c => c.id),
                 titles: Object.fromEntries(items.map(c => [c.id, this.scenLabel(c)])),
-                reasons: Object.fromEntries(items.map(c => [c.id, c.reason])),
+                reasons: Object.fromEntries(items.map(c => [c.id, `${this.scenRuleLabel(c.rule)} · ${c.reason}`])),
                 source: 'scenarios',
             });
             if (started) this.scenSelected = [];
