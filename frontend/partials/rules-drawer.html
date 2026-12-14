@@ -48,92 +48,124 @@
                             </div>
                             <div class="text-right">
                                 <div class="eyebrow text-primary-700 dark:text-primary-300">Reclaimable</div>
-                                <div class="mt-1 text-2xl font-bold num text-gray-900 dark:text-white" x-text="scenPreview?.configured ? formatFileSize(scenPreview.reclaimable) : '—'"></div>
+                                <div class="mt-1 text-2xl font-bold num whitespace-nowrap text-gray-900 dark:text-white" x-text="scenPreview?.configured ? formatFileSize(scenPreview.reclaimable) : '—'"></div>
                             </div>
                         </div>
                         <div class="mt-3 pt-3 border-t border-primary-200/70 dark:border-primary-900/40 space-y-1 text-xs text-gray-600 dark:text-gray-400" x-show="scenPreview?.summary">
                             <template x-for="key in ['requester_finished', 'never_started', 'requester_gone', 'mixed']" :key="key">
                                 <div class="flex justify-between gap-2" x-show="key !== 'mixed' || scenPreview?.summary?.[key]?.count">
                                     <span x-text="scenRuleLabel(key)"></span>
-                                    <span class="num"><span x-text="scenPreview?.summary?.[key]?.count || 0"></span> &middot; <span x-text="formatFileSize(scenPreview?.summary?.[key]?.bytes || 0)"></span></span>
+                                    <span class="num" x-show="key === 'mixed' || scenRules?.[key]?.enabled"><span x-text="scenPreview?.summary?.[key]?.count || 0"></span> &middot; <span x-text="scenPreview?.summary?.[key]?.bytes ? formatFileSize(scenPreview.summary[key].bytes) : '0 B'"></span></span>
+                                    <span class="text-gray-400" x-show="key !== 'mixed' && !scenRules?.[key]?.enabled">off</span>
                                 </div>
                             </template>
                         </div>
                     </div>
 
-                    <p class="text-sm text-gray-500 dark:text-gray-400">These rules decide what shows under <span class="font-medium">Removal &rsaquo; Requests</span>. Shows are judged one season at a time.</p>
+                    <!-- Rules: a short line each; the detail is behind the (i) tooltips -->
+                    <div class="divide-y divide-gray-200 dark:divide-gray-700 rounded-lg border border-gray-200 dark:border-gray-700">
+                        <div class="p-3 space-y-2.5" :class="scenRules.requester_finished.enabled ? '' : 'opacity-50'">
+                            <div class="flex items-start gap-2">
+                                <input type="checkbox" x-model="scenRules.requester_finished.enabled" id="rule-requester-finished" class="rounded border-gray-300 text-primary-600 focus:ring-primary-500 mt-0.5">
+                                <div class="min-w-0">
+                                    <div class="flex items-center gap-1">
+                                        <label for="rule-requester-finished" class="font-semibold text-sm text-gray-800 dark:text-gray-200 cursor-pointer">Requester finished</label>
+                                        {{> info-tip tip="'Every requester finished at least the share of episodes below, nobody else has ever played this season, and the last play was a while ago.'"}}
+                                    </div>
+                                    <p class="text-xs text-gray-500 dark:text-gray-400">Requester watched it, nobody else did.</p>
+                                </div>
+                            </div>
+                            <div class="flex items-center justify-between gap-3 text-sm text-gray-600 dark:text-gray-400 pl-6">
+                                <span class="w-20 flex-shrink-0">Watched</span>
+                                <div class="relative flex-1">
+                                    <div class="absolute inset-x-0 top-1/2 -translate-y-1/2 h-1.5 rounded-full bg-gray-200 dark:bg-gray-700 overflow-hidden">
+                                        <div class="h-full bg-primary-500/70" :style="`width:${(scenRules.requester_finished.finished_pct - 10) / 0.9}%`"></div>
+                                    </div>
+                                    <input type="range" min="10" max="100" step="5" x-model.number="scenRules.requester_finished.finished_pct"
+                                           class="range relative" aria-label="Share of episodes every requester must finish">
+                                </div>
+                                <span class="w-12 text-right num font-semibold text-gray-900 dark:text-white" x-text="scenRules.requester_finished.finished_pct + '%'"></span>
+                            </div>
+                            <div class="flex items-center justify-between gap-3 text-sm text-gray-600 dark:text-gray-400 pl-6">
+                                <span>Last play at least</span>
+                                <span class="flex items-center gap-1.5"><input type="number" min="0" x-model.number="scenRules.requester_finished.days_since_last_play" class="input-field w-16 py-1 px-2 text-sm text-right num"> days ago</span>
+                            </div>
+                        </div>
+                        <div class="p-3 space-y-2.5" :class="scenRules.never_started.enabled ? '' : 'opacity-50'">
+                            <div class="flex items-start gap-2">
+                                <input type="checkbox" x-model="scenRules.never_started.enabled" id="rule-never-started" class="rounded border-gray-300 text-primary-600 focus:ring-primary-500 mt-0.5">
+                                <div class="min-w-0">
+                                    <div class="flex items-center gap-1">
+                                        <label for="rule-never-started" class="font-semibold text-sm text-gray-800 dark:text-gray-200 cursor-pointer">Never started</label>
+                                        {{> info-tip tip="'Nobody, requester included, has played it since it arrived, and nobody has played any season of the show lately.'"}}
+                                    </div>
+                                    <p class="text-xs text-gray-500 dark:text-gray-400">Nobody&apos;s touched it.</p>
+                                </div>
+                            </div>
+                            <div class="flex items-center justify-between gap-3 text-sm text-gray-600 dark:text-gray-400 pl-6">
+                                <span>No plays for at least</span>
+                                <span class="flex items-center gap-1.5"><input type="number" min="1" x-model.number="scenRules.never_started.days_available" class="input-field w-16 py-1 px-2 text-sm text-right num"> days</span>
+                            </div>
+                        </div>
+                        <div class="p-3" :class="scenRules.requester_gone.enabled ? '' : 'opacity-50'">
+                            <div class="flex items-start gap-2">
+                                <input type="checkbox" x-model="scenRules.requester_gone.enabled" id="rule-requester-left" class="rounded border-gray-300 text-primary-600 focus:ring-primary-500 mt-0.5">
+                                <div class="min-w-0">
+                                    <div class="flex items-center gap-1">
+                                        <label for="rule-requester-left" class="font-semibold text-sm text-gray-800 dark:text-gray-200 cursor-pointer">Requester left</label>
+                                        {{> info-tip tip="'Everyone who requested it is no longer shared on your Plex server, and nobody else has ever played it.'"}}
+                                    </div>
+                                    <p class="text-xs text-gray-500 dark:text-gray-400">Requester lost Plex access.</p>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
 
-                    <!-- Rules -->
-                    <div class="space-y-3">
-                        <label class="block p-3 rounded-lg border border-gray-200 dark:border-gray-700">
-                            <span class="flex items-center gap-2 font-semibold text-sm text-gray-800 dark:text-gray-200">
-                                <input type="checkbox" x-model="scenRules.requester_finished.enabled" class="rounded border-gray-300 text-primary-600 focus:ring-primary-500">
-                                Requester finished
-                            </span>
-                            <span class="block mt-2 text-xs text-gray-500 dark:text-gray-400 leading-relaxed">
-                                Every requester watched at least
-                                <input type="number" min="1" max="100" x-model.number="scenRules.requester_finished.finished_pct" class="input-field inline-block w-16 py-0.5 px-1.5 text-xs">%
-                                of it, nobody else played it, and the last play was
-                                <input type="number" min="0" x-model.number="scenRules.requester_finished.days_since_last_play" class="input-field inline-block w-16 py-0.5 px-1.5 text-xs">+ days ago.
-                            </span>
-                        </label>
-                        <label class="block p-3 rounded-lg border border-gray-200 dark:border-gray-700">
-                            <span class="flex items-center gap-2 font-semibold text-sm text-gray-800 dark:text-gray-200">
-                                <input type="checkbox" x-model="scenRules.never_started.enabled" class="rounded border-gray-300 text-primary-600 focus:ring-primary-500">
-                                Never started
-                            </span>
-                            <span class="block mt-2 text-xs text-gray-500 dark:text-gray-400 leading-relaxed">
-                                Nobody has played any of it
-                                <input type="number" min="1" x-model.number="scenRules.never_started.days_available" class="input-field inline-block w-16 py-0.5 px-1.5 text-xs">+ days after it arrived.
-                            </span>
-                        </label>
-                        <label class="block p-3 rounded-lg border border-gray-200 dark:border-gray-700">
-                            <span class="flex items-center gap-2 font-semibold text-sm text-gray-800 dark:text-gray-200">
-                                <input type="checkbox" x-model="scenRules.requester_gone.enabled" class="rounded border-gray-300 text-primary-600 focus:ring-primary-500">
-                                Requester left
-                            </span>
-                            <span class="block mt-2 text-xs text-gray-500 dark:text-gray-400 leading-relaxed">
-                                Everyone who requested it no longer has Plex access, and nobody else played it.
-                            </span>
-                        </label>
+                    <!-- Play thresholds: one bar, two handles -->
+                    <div>
+                        <div class="flex items-center gap-1">
+                            <span class="eyebrow">Play thresholds</span>
+                            {{> info-tip tip="'How far into an episode or movie someone got.\nUnder the first handle: an accidental click, ignored.\nBetween the handles: played. A play by anyone else blocks removal.\nFrom the second handle: the episode counts as finished.'"}}
+                        </div>
+                        <div class="range-dual mt-3">
+                            <div class="absolute inset-x-0 top-1/2 -translate-y-1/2 h-1.5 rounded-full overflow-hidden flex">
+                                <div class="h-full bg-gray-200 dark:bg-gray-700" :style="`width:${scenRules.min_play_pct}%`"></div>
+                                <div class="h-full bg-amber-300/80 dark:bg-amber-500/50" :style="`width:${scenRules.watched_pct - scenRules.min_play_pct}%`"></div>
+                                <div class="h-full flex-1 bg-primary-500/70"></div>
+                            </div>
+                            <input type="range" min="0" max="100" step="5" :value="scenRules.min_play_pct"
+                                   @input="scenRules.min_play_pct = Math.min(+$event.target.value, scenRules.watched_pct - 5); $event.target.value = scenRules.min_play_pct"
+                                   class="range" :style="`z-index:${scenRules.min_play_pct > 50 ? 2 : 1}`" aria-label="Counts as a play from">
+                            <input type="range" min="0" max="100" step="5" :value="scenRules.watched_pct"
+                                   @input="scenRules.watched_pct = Math.max(+$event.target.value, scenRules.min_play_pct + 5); $event.target.value = scenRules.watched_pct"
+                                   class="range" aria-label="Counts as finished from">
+                        </div>
+                        <div class="mt-1.5 flex justify-between gap-3 text-xs">
+                            <span class="text-gray-400 dark:text-gray-500">Ignored under <span class="num" x-text="scenRules.min_play_pct + '%'"></span></span>
+                            <span class="text-amber-600 dark:text-amber-400">Played</span>
+                            <span class="text-primary-600 dark:text-primary-400">Finished from <span class="num" x-text="scenRules.watched_pct + '%'"></span></span>
+                        </div>
                     </div>
 
                     <!-- Shared settings -->
-                    <div class="border-t border-gray-200 dark:border-gray-700 pt-4 space-y-3">
-                        <div class="eyebrow">Applies to every rule</div>
-                        <template x-for="f in [
-                            {k: 'active_show_days', l: 'Others active within', u: 'days', h: 'Skip a season while anyone else has played the show this recently.', max: null},
-                            {k: 'min_play_pct', l: 'Ignore plays under', u: '%', h: 'Accidental starts don\'t count.', max: 100},
-                            {k: 'watched_pct', l: 'Episode watched at', u: '%', h: 'How far in a play counts as watched.', max: 100}]" :key="f.k">
-                            <div>
-                                <div class="flex items-center justify-between gap-3">
-                                    <label class="text-sm font-medium text-gray-700 dark:text-gray-300" x-text="f.l"></label>
-                                    <span class="flex items-center gap-1.5 text-sm text-gray-500">
-                                        <input type="number" min="0" :max="f.max" x-model.number="scenRules[f.k]" class="input-field w-20 py-1 text-right num">
-                                        <span class="w-8" x-text="f.u"></span>
-                                    </span>
-                                </div>
-                                <p class="text-xs text-gray-500 mt-0.5" x-text="f.h"></p>
-                            </div>
-                        </template>
-                        <p class="text-xs text-gray-500 dark:text-gray-400">
-                            If every season on disk qualifies, the whole series is removed so Sonarr stops fetching new ones
-                            (unless it's still airing and its requester is watching).
-                        </p>
-                    </div>
-
-                    <!-- Shared protections (read-only here) -->
-                    <div class="border-t border-gray-200 dark:border-gray-700 pt-4">
-                        <div class="eyebrow mb-1.5">Always protected</div>
-                        <div class="flex flex-wrap gap-1.5" x-show="config?.media?.filters?.protected_keywords?.length">
-                            <template x-for="kw in config?.media?.filters?.protected_keywords || []" :key="kw">
-                                <span class="pill" x-text="kw"></span>
-                            </template>
+                    <div class="space-y-3 border-t border-gray-200 dark:border-gray-700 pt-4">
+                        <div class="flex items-center justify-between gap-3 text-sm text-gray-600 dark:text-gray-400">
+                            <span class="flex items-center gap-1">Skip if others watched the show within
+                                {{> info-tip tip="'Keep every season while anyone other than the requester has played any season of the show this recently. They may be on their way to it.'"}}
+                            </span>
+                            <span class="flex items-center gap-1.5 flex-shrink-0"><input type="number" min="0" x-model.number="scenRules.active_show_days" class="input-field w-16 py-1 px-2 text-sm text-right num"> days</span>
                         </div>
-                        <p class="text-xs text-gray-500 mt-1.5">
-                            <span x-show="!config?.media?.filters?.protected_keywords?.length">No protected keywords. </span>
-                            Protected keywords apply to both lists. Edit them under Unwatched titles &rsaquo; Edit filters.
-                        </p>
+                        <div class="flex items-center justify-between gap-3 text-sm text-gray-600 dark:text-gray-400">
+                            <span class="flex items-center gap-1">Protected keywords <span class="num text-gray-400" x-text="'(' + (config?.media?.filters?.protected_keywords?.length || 0) + ')'"></span>
+                                {{> info-tip tip="(config?.media?.filters?.protected_keywords?.length ? config.media.filters.protected_keywords.join(' · ') : 'None set') + '\n\nTitles matching these are skipped. Shared with Unwatched titles; edit them there.'"}}
+                            </span>
+                            <label class="cursor-pointer flex-shrink-0">
+                                <input type="checkbox" class="sr-only peer" :checked="scenRules.apply_protected_keywords !== false"
+                                       @change="scenRules.apply_protected_keywords = $event.target.checked" aria-label="Apply protected keywords">
+                                <span class="block relative w-9 h-5 rounded-full transition bg-gray-300 dark:bg-gray-600 peer-checked:bg-primary-600 peer-focus-visible:ring-2 peer-focus-visible:ring-primary-500
+                                             after:absolute after:top-0.5 after:left-0.5 after:w-4 after:h-4 after:rounded-full after:bg-white after:shadow after:transition peer-checked:after:translate-x-4"></span>
+                            </label>
+                        </div>
                     </div>
                 </div>
             </template>

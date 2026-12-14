@@ -99,3 +99,83 @@
 .drawer-ease-in {
   transition-timing-function: cubic-bezier(0.7, 0, 0.84, 0);
 }
+
+/* Range sliders. The visible track is drawn by the wrapper (so zones can be
+   coloured); the native input only supplies the thumb. Two inputs stacked in one
+   .range-dual make a two-handle slider: only the thumbs take pointer events. */
+.range {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  width: 100%;
+  height: 1.5rem;
+  margin: 0;
+  cursor: pointer;
+}
+.range:focus { outline: none; }
+.range::-webkit-slider-runnable-track { background: transparent; height: 1.5rem; }
+.range::-moz-range-track { background: transparent; height: 1.5rem; }
+.range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 1.125rem;
+  height: 1.125rem;
+  margin-top: 0.1875rem;
+  border-radius: 9999px;
+  background: #fff;
+  border: 2px solid rgb(13 148 136);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.25);
+  pointer-events: auto;
+  cursor: grab;
+}
+.range::-moz-range-thumb {
+  width: 0.875rem;
+  height: 0.875rem;
+  border-radius: 9999px;
+  background: #fff;
+  border: 2px solid rgb(13 148 136);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.25);
+  pointer-events: auto;
+  cursor: grab;
+}
+.range:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 4px rgb(13 148 136 / 0.3); }
+.range:focus-visible::-moz-range-thumb { box-shadow: 0 0 0 4px rgb(13 148 136 / 0.3); }
+.range-dual { position: relative; height: 1.5rem; }
+.range-dual .range { position: absolute; inset: 0; pointer-events: none; }
+
+/* Custom tooltip (js/tooltip.js) and the circled-i trigger (partials/info-tip.html). */
+.tip {
+  position: fixed;
+  z-index: 100;
+  max-width: 17rem;
+  padding: 0.5rem 0.75rem;
+  border-radius: 0.5rem;
+  background: rgb(17 24 39 / 0.96);
+  color: rgb(243 244 246);
+  font-size: 0.75rem;
+  line-height: 1.45;
+  white-space: pre-line;
+  box-shadow: 0 10px 25px -5px rgb(0 0 0 / 0.35);
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(2px);
+  transition: opacity 120ms ease, transform 120ms ease;
+}
+.tip.tip-open { opacity: 1; transform: none; }
+.tip::after {
+  content: '';
+  position: absolute;
+  left: var(--arrow-x, 50%);
+  width: 0.5rem;
+  height: 0.5rem;
+  background: inherit;
+  transform: translateX(-50%) rotate(45deg);
+}
+.tip[data-side='top']::after { bottom: -0.25rem; }
+.tip[data-side='bottom']::after { top: -0.25rem; }
+@media (prefers-color-scheme: dark) {
+  .tip { background: rgb(55 65 81 / 0.98); }
+}
+.info-tip {
+  @apply inline-flex items-center justify-center w-5 h-5 -my-1 rounded-full text-gray-400 hover:text-primary-600 focus:text-primary-600 dark:text-gray-500 dark:hover:text-primary-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 transition cursor-help align-middle;
+}

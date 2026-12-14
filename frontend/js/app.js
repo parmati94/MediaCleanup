@@ -11,6 +11,7 @@ import '@fontsource/ibm-plex-mono/400.css';
 import '@fontsource/ibm-plex-mono/500.css';
 import '@fontsource/ibm-plex-mono/600.css';
 import '../css/style.css';
+import tooltip from './tooltip.js';
 
 // Expose Alpine globally BEFORE any DOM parsing
 window.Alpine = Alpine;
@@ -280,6 +281,7 @@ function appData() {
             if (r.requester_finished?.enabled) out.push(`requester finished (${r.requester_finished.finished_pct}%+, ${r.requester_finished.days_since_last_play}d ago)`);
             if (r.never_started?.enabled) out.push(`never started after ${r.never_started.days_available}d`);
             if (r.requester_gone?.enabled) out.push('requester left');
+            if (r.apply_protected_keywords === false) out.push('protected keywords off');
             return out;
         },
         scenRuleLabel(rule) {
@@ -1194,6 +1196,7 @@ function appData() {
 }
 
 // Register the component with Alpine
+Alpine.plugin(tooltip);
 Alpine.data('appData', appData);
 
 // Start Alpine (will automatically process x-data elements)

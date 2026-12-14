@@ -35,6 +35,8 @@ DEFAULTS: Dict[str, Any] = {
     # Leave a season alone while someone is still working through the show: anyone
     # who played any of it this recently (and isn't done with this season) blocks it.
     'active_show_days': 60,
+    # Skip titles matching the protected keywords from the title filters.
+    'apply_protected_keywords': True,
 }
 
 RULE_ORDER = ('requester_gone', 'requester_finished', 'never_started')

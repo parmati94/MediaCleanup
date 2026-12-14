@@ -202,6 +202,10 @@ class ShowStillBeingWatched(unittest.TestCase):
 
 
 class Guards(unittest.TestCase):
+    def test_keywords_toggle_defaults_on(self):
+        self.assertTrue(scenarios.settings_from({})['apply_protected_keywords'])
+        self.assertFalse(scenarios.settings_from({'scenarios': {'apply_protected_keywords': False}})['apply_protected_keywords'])
+
     def test_protected_keyword(self):
         self.assertEqual(run([request(ALICE, tvdb=500, seasons=[1])], [series()], keywords=['show']), [])
 

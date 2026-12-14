@@ -1212,7 +1212,8 @@ def _judge_scenarios(inputs: Dict[str, Any], settings: Dict[str, Any], config: D
     found = scenarios.find_candidates(
         inputs['requests'], inputs['series'], inputs['movies'], inputs['season_added'], inputs['plays'],
         inputs['plex_titles'], inputs['active_users'], inputs['owner_id'], settings, int(time.time()),
-        protected_keywords=((config.get('media') or {}).get('filters') or {}).get('protected_keywords') or [],
+        protected_keywords=(((config.get('media') or {}).get('filters') or {}).get('protected_keywords') or []
+                            if settings.get('apply_protected_keywords', True) else []),
         poster=poster_url)
     summary = {rule: {'count': 0, 'bytes': 0} for rule in (*scenarios.RULE_ORDER, 'mixed')}
     for c in found:
