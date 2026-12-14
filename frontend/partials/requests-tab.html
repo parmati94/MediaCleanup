@@ -1,0 +1,226 @@
+<div class="space-y-6">
+    <div class="card">
+        <!-- Heading -->
+        <div class="flex flex-wrap justify-between items-start gap-4 mb-5">
+            <div>
+                <div class="flex items-center gap-3">
+                    <h2 class="page-title">Request cleanup</h2>
+                    <span x-show="scenLoading && scen?.candidates" x-cloak class="inline-flex items-center gap-1.5 text-sm font-medium text-primary-600 dark:text-primary-400">
+                        <svg class="animate-spin h-4 w-4" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path></svg>
+                        Updating&hellip;
+                    </span>
+                </div>
+                <p class="page-subtitle">
+                    Requested titles that only their requester cared about.
+                    <template x-if="scen?.candidates">
+                        <span>
+                            <span class="num" x-text="scen.candidates.length"></span> candidates &middot;
+                            <span class="num" x-text="formatFileSize(scenTotal())"></span> &middot;
+                            from <span class="num" x-text="scen.requests"></span> requests
+                        </span>
+                    </template>
+                </p>
+            </div>
+            <div class="flex items-center gap-3">
+                <span x-show="scen?.built_at" x-cloak class="text-xs text-gray-400 dark:text-gray-500" x-text="'Updated ' + timeAgo((scen?.built_at || 0) * 1000)"></span>
+                <button @click="scenRulesOpen = !scenRulesOpen" x-show="scen?.configured" class="btn-secondary text-sm" :aria-expanded="scenRulesOpen">
+                    <svg class="w-4 h-4 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4"></path></svg>
+                    Rules
+                </button>
+                <button @click="loadScenarios(true)" :disabled="scenLoading" class="btn-secondary text-sm">
+                    <svg class="w-4 h-4 mr-2" :class="scenLoading ? 'animate-spin' : ''" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
+                    </svg>
+                    Refresh
+                </button>
+            </div>
+        </div>
+
+        <!-- Not connected -->
+        <template x-if="scen && !scen.configured">
+            <div class="text-center py-12">
+                <p class="text-gray-600 dark:text-gray-400">Connect Overseerr / Seerr to find requests nobody else is watching.</p>
+                <button @click="settingsOpen = true; settingsTab = 'connections'" class="btn-primary text-sm mt-4">Open settings</button>
+            </div>
+        </template>
+
+        <template x-for="w in scen?.warnings || []" :key="w">
+            <div class="mb-4 px-4 py-2.5 rounded-lg bg-amber-50 dark:bg-amber-900/20 text-sm text-amber-800 dark:text-amber-200" x-text="w"></div>
+        </template>
+
+        <!-- Rules -->
+        <template x-if="scen?.configured && scenRules">
+            <div x-show="scenRulesOpen" x-cloak x-transition class="mb-5 p-4 rounded-lg border border-gray-200 dark:border-gray-700 space-y-4">
+                <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    <label class="block p-3 rounded-lg bg-gray-50 dark:bg-gray-800/50">
+                        <span class="flex items-center gap-2 font-semibold text-sm text-gray-800 dark:text-gray-200">
+                            <input type="checkbox" x-model="scenRules.requester_finished.enabled" class="rounded border-gray-300 text-primary-600 focus:ring-primary-500">
+                            Requester finished
+                        </span>
+                        <span class="block mt-2 text-xs text-gray-500 dark:text-gray-400">
+                            Every requester watched at least
+                            <input type="number" min="1" max="100" x-model.number="scenRules.requester_finished.finished_pct" class="input-field inline-block w-16 py-0.5 px-1.5 text-xs">%
+                            of it, nobody else played it, last play
+                            <input type="number" min="0" x-model.number="scenRules.requester_finished.days_since_last_play" class="input-field inline-block w-16 py-0.5 px-1.5 text-xs">+ days ago.
+                        </span>
+                    </label>
+                    <label class="block p-3 rounded-lg bg-gray-50 dark:bg-gray-800/50">
+                        <span class="flex items-center gap-2 font-semibold text-sm text-gray-800 dark:text-gray-200">
+                            <input type="checkbox" x-model="scenRules.never_started.enabled" class="rounded border-gray-300 text-primary-600 focus:ring-primary-500">
+                            Never started
+                        </span>
+                        <span class="block mt-2 text-xs text-gray-500 dark:text-gray-400">
+                            Nobody has played any of it
+                            <input type="number" min="1" x-model.number="scenRules.never_started.days_available" class="input-field inline-block w-16 py-0.5 px-1.5 text-xs">+ days after it arrived.
+                        </span>
+                    </label>
+                    <label class="block p-3 rounded-lg bg-gray-50 dark:bg-gray-800/50">
+                        <span class="flex items-center gap-2 font-semibold text-sm text-gray-800 dark:text-gray-200">
+                            <input type="checkbox" x-model="scenRules.requester_gone.enabled" class="rounded border-gray-300 text-primary-600 focus:ring-primary-500">
+                            Requester left
+                        </span>
+                        <span class="block mt-2 text-xs text-gray-500 dark:text-gray-400">
+                            Everyone who requested it no longer has Plex access, and nobody else played it.
+                        </span>
+                    </label>
+                </div>
+                <div class="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs text-gray-500 dark:text-gray-400">
+                    <span>Skip a season while anyone else has played the show in the last
+                        <input type="number" min="0" x-model.number="scenRules.active_show_days" class="input-field inline-block w-16 py-0.5 px-1.5 text-xs"> days</span>
+                    <span>Ignore plays under <input type="number" min="0" max="100" x-model.number="scenRules.min_play_pct" class="input-field inline-block w-14 py-0.5 px-1.5 text-xs">%</span>
+                    <span>Watched at <input type="number" min="1" max="100" x-model.number="scenRules.watched_pct" class="input-field inline-block w-14 py-0.5 px-1.5 text-xs">%</span>
+                    <span class="ml-auto flex gap-2">
+                        <button @click="resetScenarioRules()" class="btn-secondary text-xs py-1 px-2.5">Cancel</button>
+                        <button @click="saveScenarioRules()" class="btn-primary text-xs py-1 px-2.5">Save rules</button>
+                    </span>
+                </div>
+                <p class="text-xs text-gray-500 dark:text-gray-400">
+                    Shows are judged one season at a time. If every season on disk qualifies, the whole series is removed so Sonarr stops fetching new ones
+                    (unless it's still airing and its requester is watching). Protected keywords from the filters apply here too.
+                </p>
+            </div>
+        </template>
+
+        <!-- Rule summary: click to filter -->
+        <template x-if="scen?.configured && scen.summary">
+            <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3 mb-5">
+                <template x-for="r in scenRuleTabs()" :key="r.key">
+                    <button @click="scenRule = r.key; scenSelected = []"
+                            class="text-left p-3 rounded-lg border transition"
+                            :class="scenRule === r.key ? 'border-primary-500 bg-primary-50/60 dark:bg-primary-900/20' : 'border-gray-200 dark:border-gray-700 hover:border-gray-300 dark:hover:border-gray-600'">
+                        <div class="eyebrow" x-text="r.label"></div>
+                        <div class="mt-1 flex items-baseline gap-2">
+                            <span class="num text-lg font-semibold text-gray-900 dark:text-white" x-text="r.count"></span>
+                            <span class="num text-sm text-gray-500 dark:text-gray-400" x-text="formatFileSize(r.bytes)"></span>
+                        </div>
+                    </button>
+                </template>
+            </div>
+        </template>
+
+        <template x-if="scenLoading && !scen?.candidates">
+            <div class="text-center py-12">
+                <svg class="animate-spin mx-auto h-8 w-8 text-primary-500" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path></svg>
+                <p class="text-gray-600 dark:text-gray-400 mt-4">Matching requests with watch history&hellip;</p>
+            </div>
+        </template>
+
+        <template x-if="scen?.candidates && scen.candidates.length === 0">
+            <p class="text-center py-12 text-gray-600 dark:text-gray-400">No requests match the rules right now.</p>
+        </template>
+
+        <template x-if="scen?.candidates?.length">
+            <div class="transition-opacity duration-200" :class="scenLoading ? 'opacity-40 pointer-events-none' : ''">
+                <div class="mb-4">
+                    <input type="text" x-model="scenQuery" placeholder="Search titles or requesters..." class="input-field w-full">
+                </div>
+                <div class="overflow-x-auto md:overflow-visible -mx-2 px-2">
+                    <table class="min-w-full">
+                        <thead class="md:sticky md:top-16 z-20 bg-white/95 dark:bg-gray-900/95 backdrop-blur">
+                            <tr class="border-b border-gray-200 dark:border-gray-700">
+                                <th class="pl-3 pr-2 py-3 text-left w-8">
+                                    <input type="checkbox" @click="scenToggleAll()"
+                                           :checked="scenSelected.length > 0 && scenSelected.length >= Math.min(scenFiltered().length, selectionLimit())"
+                                           :title="scenFiltered().length > selectionLimit() ? `Select the first ${selectionLimit()} (max per removal)` : 'Select all'"
+                                           class="rounded border-gray-300 dark:border-gray-600 dark:bg-gray-800 text-primary-600 focus:ring-primary-500">
+                                </th>
+                                <template x-for="col in scenColumns" :key="col.key">
+                                    <th @click="scenSortBy(col.key)" :class="col.cls"
+                                        class="px-3 py-3 text-left text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider cursor-pointer select-none hover:text-gray-800 dark:hover:text-gray-200">
+                                        <span class="inline-flex items-center gap-1">
+                                            <span x-text="col.label"></span>
+                                            <svg class="w-3.5 h-3.5" :class="scenSort === col.key ? 'text-primary-600 dark:text-primary-400' : 'text-gray-300 dark:text-gray-600'" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" :d="scenSort === col.key && scenSortDir === 'desc' ? 'M19 9l-7 7-7-7' : 'M5 15l7-7 7 7'"></path>
+                                            </svg>
+                                        </span>
+                                    </th>
+                                </template>
+                            </tr>
+                        </thead>
+                        <tbody class="divide-y divide-gray-100 dark:divide-gray-800">
+                            <template x-for="item in scenFiltered()" :key="item.id">
+                                <tr class="cursor-pointer transition-colors align-top"
+                                    :class="scenIsSelected(item.id) ? 'bg-primary-50/70 dark:bg-primary-900/15' : 'hover:bg-gray-50 dark:hover:bg-gray-800/50'"
+                                    @click="scenToggle(item.id)">
+                                    <td class="pl-3 pr-2 py-2">
+                                        <input type="checkbox" :checked="scenIsSelected(item.id)" @click.stop.prevent="scenToggle(item.id)"
+                                               :class="!scenIsSelected(item.id) && scenSelected.length >= selectionLimit() ? 'opacity-40 cursor-not-allowed' : ''"
+                                               class="rounded border-gray-300 dark:border-gray-600 dark:bg-gray-800 text-primary-600 focus:ring-primary-500">
+                                    </td>
+                                    <td class="px-3 py-2">
+                                        <div class="flex items-center gap-3 min-w-0">
+                                            {{> poster}}
+                                            <div class="min-w-0">
+                                                <div class="text-sm font-medium text-gray-900 dark:text-white truncate" x-text="item.title"></div>
+                                                <div class="text-xs text-gray-500 dark:text-gray-400">
+                                                    <span class="px-1.5 py-px mr-1 text-[10px] font-semibold uppercase tracking-wide rounded"
+                                                          :class="scenTypeClass(item)" x-text="scenWhat(item)"></span>
+                                                    <span class="sm:hidden num" x-text="formatFileSize(item.file_size)"></span>
+                                                </div>
+                                                <div class="sm:hidden mt-1 max-w-[15rem] text-xs text-gray-600 dark:text-gray-400 leading-snug whitespace-normal">
+                                                    <span class="font-medium" :class="scenRuleClass(item.rule) + ' px-1.5 rounded'" x-text="scenRuleLabel(item.rule)"></span>
+                                                    <span x-text="item.reason"></span>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </td>
+                                    <td class="hidden sm:table-cell px-3 py-2 text-sm">
+                                        <span class="inline-block px-2 py-0.5 mb-1 text-xs font-medium rounded-full"
+                                              :class="scenRuleClass(item.rule)" x-text="scenRuleLabel(item.rule)"></span>
+                                        <div class="text-xs text-gray-600 dark:text-gray-400 leading-snug" x-text="item.reason" :title="(item.details || []).join('\n')"></div>
+                                    </td>
+                                    <td class="hidden md:table-cell px-3 py-2 text-sm text-gray-700 dark:text-gray-300" x-text="(item.requesters || []).join(', ')"></td>
+                                    <td class="hidden sm:table-cell px-3 py-2 whitespace-nowrap text-sm"
+                                        :class="item.last_played ? 'text-gray-700 dark:text-gray-300' : 'text-gray-400 dark:text-gray-500'"
+                                        x-text="formatDate(item.last_played)"></td>
+                                    <td class="hidden sm:table-cell px-3 py-2 whitespace-nowrap text-right num text-sm text-gray-900 dark:text-white" x-text="formatFileSize(item.file_size)"></td>
+                                </tr>
+                            </template>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </template>
+    </div>
+
+    <!-- Selection bar -->
+    <div x-show="currentTab === 'requests' && scenSelected.length > 0 && !dialog.open && !removalJob" x-cloak
+         x-transition:enter="transition ease-out duration-200" x-transition:enter-start="opacity-0 translate-y-4" x-transition:enter-end="opacity-100 translate-y-0"
+         x-transition:leave="transition ease-in duration-150" x-transition:leave-start="opacity-100 translate-y-0" x-transition:leave-end="opacity-0 translate-y-4"
+         class="fixed inset-x-0 bottom-4 z-40 px-4 pointer-events-none">
+        <div class="pointer-events-auto mx-auto max-w-3xl rounded-xl shadow-2xl border bg-white dark:bg-gray-800 border-gray-200 dark:border-gray-700 flex flex-wrap items-center gap-x-4 gap-y-2 px-5 py-3">
+            <span class="text-sm">
+                <span class="num font-semibold text-gray-900 dark:text-white" x-text="scenSelected.length"></span>
+                <span class="text-gray-500 dark:text-gray-400"><span x-show="selectionLimit() !== Infinity" x-text="'of max ' + selectionLimit() + ' '"></span>selected &middot;</span>
+                <span class="num font-semibold text-gray-900 dark:text-white" x-text="formatFileSize(scenSelectedBytes())"></span>
+            </span>
+            <button @click="scenSelected = []" class="text-sm font-medium text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-gray-200">Clear</button>
+            <button @click="reviewScenarioRemoval()" class="ml-auto btn-danger">
+                <svg class="w-4 h-4 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path>
+                </svg>
+                <span x-text="(config?.safety?.dry_run ? 'Simulate' : 'Remove') + ' (' + scenSelected.length + ')'"></span>
+            </button>
+        </div>
+    </div>
+</div>

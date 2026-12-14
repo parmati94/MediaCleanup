@@ -62,7 +62,7 @@
         
         {{> header}}
         
-        <main class="container mx-auto px-4 py-6" :class="currentTab === 'removal' && selectedCandidates.length ? 'pb-28' : ''">
+        <main class="container mx-auto px-4 py-6" :class="(currentTab === 'removal' && selectedCandidates.length) || (currentTab === 'requests' && scenSelected.length) ? 'pb-28' : ''">
             <!-- Dashboard Tab -->
             <div x-show="currentTab === 'dashboard'" x-cloak>
                 {{> dashboard-tab}}
@@ -76,6 +76,11 @@
             <!-- Removal Tab -->
             <div x-show="currentTab === 'removal'" x-cloak>
                 {{> removal-tab}}
+            </div>
+
+            <!-- Request cleanup Tab -->
+            <div x-show="currentTab === 'requests'" x-cloak>
+                {{> requests-tab}}
             </div>
 
             <!-- Removed (history) Tab -->

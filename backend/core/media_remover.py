@@ -8,7 +8,7 @@ from backend.api.tautulli import TautulliAPI
 from backend.api.radarr import RadarrAPI
 from backend.api.sonarr import SonarrAPI
 from backend.core.filters import MediaFilter
-from backend.core.history import capture_movie, capture_series, minimal_record
+from backend.core.history import capture_movie, capture_season, capture_series, minimal_record
 
 
 class MediaRemover:
@@ -204,8 +204,13 @@ class MediaRemover:
             logging.error(f"Error during selective removal process: {e}")
             return False
 
-    def remove_by_ids(self, ids: List[str], history=None, watch=None, progress=None) -> bool:
-        """Remove specific items by 'type:arr_id' handles (e.g. 'movie:123', 'show:45').
+    def remove_by_ids(self, ids: List[str], history=None, watch=None, progress=None,
+                      reasons: Optional[Dict[str, str]] = None, source: str = 'app') -> bool:
+        """Remove specific items by 'type:arr_id' handles (e.g. 'movie:123', 'show:45'),
+        or one season of a show by 'season:<series id>:<season number>'.
+
+        A season removal unmonitors the season (so Sonarr doesn't fetch it again) and
+        deletes its episode files; the series and its other seasons stay.
 
         Deletes directly via Radarr/Sonarr by id - no Tautulli lookup or fuzzy title
         matching. Honors the configured dry_run and delete_files settings. In dry_run
@@ -223,24 +228,32 @@ class MediaRemover:
         if dry_run:
             logging.info("DRY RUN MODE: No items will actually be removed")
 
+        reasons = reasons or {}
+        # Folders whose files went away - Plex is asked to rescan them afterwards.
+        self.removed_paths: List[str] = []
         batch_id = None
         if history is not None and not dry_run:
-            batch_id = history.start_batch('app', filters=self.config.get('media'))
+            filters = self.config.get('scenarios') if source == 'scenarios' else self.config.get('media')
+            batch_id = history.start_batch(source, filters=filters)
 
-        def capture(lib, arr_id):
+        def capture(lib, arr_id, handle, season=None):
             """Snapshot one item and store it as pending; returns the record id."""
             if batch_id is None:
                 return None
             try:
                 if lib == 'movie':
                     record = capture_movie(self.radarr, arr_id)
+                elif season is not None:
+                    record = capture_season(self.sonarr, arr_id, season)
                 else:
                     record = capture_series(self.sonarr, arr_id)
             except Exception as e:
                 logging.warning(f"Could not capture {lib} {arr_id} for removal history: {e}")
                 record = minimal_record(lib, arr_id, e)
+                record['season'] = season
             seen = watch(lib, record) if watch else {}
-            record.update(last_played=seen.get('last_played'), play_count=seen.get('play_count', 0))
+            record.update(last_played=seen.get('last_played'), play_count=seen.get('play_count', 0),
+                          reason=reasons.get(handle))
             logging.info(f"Captured '{record.get('title')}' for removal history "
                          f"({len(record.get('releases') or [])} original release(s))")
             try:
@@ -260,10 +273,23 @@ class MediaRemover:
         def remove_one(handle) -> bool:
             try:
                 lib, _, raw = str(handle).partition(':')
+                season = None
+                if lib == 'season':
+                    raw, _, season_raw = raw.partition(':')
+                    season = int(season_raw)
                 arr_id = int(raw)
             except (ValueError, TypeError):
                 logging.warning(f"Skipping malformed removal id: {handle!r}")
                 return False
+
+            if lib == 'season':
+                if not (self.sonarr and self.config.get('sonarr', {}).get('enabled')):
+                    logging.warning(f"Cannot remove season {season} of series {arr_id} - Sonarr is disabled")
+                    return False
+                if dry_run:
+                    logging.info(f"Would remove season {season} (Sonarr series id {arr_id})")
+                    return True
+                return remove_season(arr_id, season, handle)
 
             if lib == 'movie':
                 if not (self.radarr and self.config.get('radarr', {}).get('enabled')):
@@ -272,12 +298,14 @@ class MediaRemover:
                 if dry_run:
                     logging.info(f"Would remove movie (Radarr id {arr_id})")
                     return True
-                record_id = capture('movie', arr_id)
+                record_id = capture('movie', arr_id, handle)
+                path = self._path_of(lambda: self.radarr.get_movie(arr_id))
                 removed = self.radarr.delete_movie(arr_id,
                                                    delete_files=self.config['radarr']['delete_files'],
                                                    add_exclusion=self.config['radarr']['add_to_exclusion'])
                 settle(record_id, removed)
                 if removed:
+                    self.removed_paths.append(path)
                     logging.info(f"Removed movie from Radarr (id {arr_id})")
                 else:
                     logging.warning(f"Failed to remove movie from Radarr (id {arr_id})")
@@ -290,12 +318,14 @@ class MediaRemover:
                 if dry_run:
                     logging.info(f"Would remove series (Sonarr id {arr_id})")
                     return True
-                record_id = capture('show', arr_id)
+                record_id = capture('show', arr_id, handle)
+                path = self._path_of(lambda: self.sonarr.get_series_by_id(arr_id))
                 removed = self.sonarr.delete_series(arr_id,
                                                     delete_files=self.config['sonarr']['delete_files'],
                                                     add_exclusion=self.config['sonarr']['add_to_exclusion'])
                 settle(record_id, removed)
                 if removed:
+                    self.removed_paths.append(path)
                     logging.info(f"Removed series from Sonarr (id {arr_id})")
                 else:
                     logging.warning(f"Failed to remove series from Sonarr (id {arr_id})")
@@ -303,6 +333,31 @@ class MediaRemover:
 
             logging.warning(f"Unknown media type in removal id: {handle!r}")
             return False
+
+        def remove_season(series_id: int, season: int, handle: str) -> bool:
+            record_id = capture('show', series_id, handle, season)
+            try:
+                series = self.sonarr.get_series_by_id(series_id)
+                # Unmonitor first: with files gone but the season still monitored,
+                # Sonarr would just download it again.
+                self.sonarr.set_season_monitored(series_id, season, False)
+                files = [f['id'] for f in self.sonarr.get_episode_files(series_id) if f.get('seasonNumber') == season]
+                self.sonarr.delete_episode_files(files)
+                left = next(((s.get('statistics') or {}).get('episodeFileCount', 0)
+                             for s in self.sonarr.get_series_by_id(series_id).get('seasons') or []
+                             if s.get('seasonNumber') == season), 0)
+                removed = left == 0
+            except Exception as e:
+                logging.error(f"Failed to remove season {season} of series {series_id}: {e}")
+                removed = False
+                series = {}
+            settle(record_id, removed)
+            if removed:
+                self.removed_paths.append(series.get('path'))
+                logging.info(f"Removed season {season} of '{series.get('title')}' ({len(files)} files) and unmonitored it")
+            else:
+                logging.warning(f"Season {season} of series {series_id} still has files after the delete")
+            return removed
 
         success_count = 0
         for handle in ids:
@@ -319,6 +374,13 @@ class MediaRemover:
 
         logging.info(f"Removal by id completed. {success_count}/{len(ids)} processed")
         return success_count == len(ids)
+
+    @staticmethod
+    def _path_of(fetch) -> Optional[str]:
+        try:
+            return fetch().get('path')
+        except Exception:
+            return None
 
     def _process_library(self, library_id: int, library_name: str, library_type: str) -> List[Dict[str, Any]]:
         """Process a single library and return removal candidates.

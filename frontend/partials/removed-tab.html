@@ -94,11 +94,12 @@
                                                 <div class="text-sm text-gray-900 dark:text-white truncate">
                                                     <span x-text="item.title"></span>
                                                     <span class="text-gray-400" x-show="item.year" x-text="'(' + item.year + ')'"></span>
+                                                    <span x-show="item.season !== null && item.season !== undefined" class="text-gray-500 dark:text-gray-400" x-text="'· Season ' + item.season"></span>
                                                 </div>
                                                 <div class="text-xs text-gray-500 dark:text-gray-400 truncate">
                                                     <span class="px-1.5 py-px mr-1 text-[10px] font-semibold uppercase tracking-wide rounded"
                                                           :class="item.media_type === 'movie' ? 'bg-sky-100 text-sky-800 dark:bg-sky-900/30 dark:text-sky-300' : 'bg-violet-100 text-violet-800 dark:bg-violet-900/30 dark:text-violet-300'"
-                                                          x-text="item.media_type === 'movie' ? 'Movie' : 'Show'"></span>
+                                                          x-text="item.media_type === 'movie' ? 'Movie' : (item.season !== null && item.season !== undefined ? 'Season' : 'Show')"></span>
                                                     <span class="sm:hidden num" x-text="formatFileSize(item.size_bytes) + ' · '"></span>
                                                     <span x-text="item.quality || (item.releases[0] && item.releases[0].quality) || ''"></span>
                                                     <span x-show="item.releases.length"> &middot; <span x-text="[...new Set(item.releases.map(r => r.indexer).filter(Boolean))].join(', ') || 'no tracker link'"></span></span>
@@ -126,6 +127,7 @@
                                                 <div>Removed <span class="text-gray-800 dark:text-gray-200" x-text="formatDateTime(item.removed_at)"></span></div>
                                                 <div>Last watched <span class="text-gray-800 dark:text-gray-200" x-text="item.last_played ? formatDate(item.last_played) : (item.batch_source === 'backfill' ? 'unknown' : 'never')"></span>
                                                     <span x-show="item.play_count"> &middot; <span x-text="item.play_count"></span> plays</span></div>
+                                                <div x-show="item.reason" class="sm:col-span-2">Why <span class="text-gray-800 dark:text-gray-200" x-text="item.reason"></span></div>
                                                 <div class="sm:col-span-2 truncate">Path <span class="font-mono text-gray-800 dark:text-gray-200" x-text="item.path"></span></div>
                                                 <div class="sm:col-span-2 flex flex-wrap gap-x-4">
                                                     <a x-show="item.tmdb_id" :href="'https://www.themoviedb.org/' + (item.media_type === 'movie' ? 'movie/' : 'tv/') + item.tmdb_id" target="_blank" rel="noopener" class="text-primary-600 dark:text-primary-400 hover:underline">TMDB</a>

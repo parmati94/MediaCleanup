@@ -19,7 +19,7 @@ window.Alpine = Alpine;
 function appData() {
     return {
         currentTab: 'dashboard',
-        tabs: [['dashboard', 'Dashboard'], ['analysis', 'Analysis'], ['removal', 'Removal'], ['removed', 'Removed']],
+        tabs: [['dashboard', 'Dashboard'], ['analysis', 'Analysis'], ['removal', 'Removal'], ['requests', 'Requests'], ['removed', 'Removed']],
         historySummary: null,
         analysisSection: 'space-consumers',
         loading: false,
@@ -60,12 +60,30 @@ function appData() {
             { key: 'file_size', label: 'Size', cls: 'hidden sm:table-cell text-right' },
         ],
         hiddenColumns: [],
+        // --- Request cleanup (Requests tab) ---
+        scen: null,
+        scenLoading: false,
+        scenRule: 'all',
+        scenQuery: '',
+        scenSelected: [],
+        scenSort: 'file_size',
+        scenSortDir: 'desc',
+        scenRulesOpen: false,
+        scenRules: null,
+        scenColumns: [
+            { key: 'title', label: 'Title', cls: 'w-[30%]' },
+            { key: 'rule', label: 'Why', cls: 'hidden sm:table-cell' },
+            { key: 'requesters', label: 'Requested by', cls: 'hidden md:table-cell' },
+            { key: 'last_played', label: 'Last watched', cls: 'hidden sm:table-cell' },
+            { key: 'file_size', label: 'Size', cls: 'hidden sm:table-cell text-right' },
+        ],
         columnMenuOpen: false,
         toasts: [],
         connectionStatus: {
             tautulli: null,
             radarr: null,
             sonarr: null,
+            overseerr: null,
         },
 
         // --- Removal-filter derived controls (friendly UI <-> raw config) ---
@@ -147,6 +165,7 @@ function appData() {
                     this.loadCandidates();
                 }
                 if (tab === 'removed' && !this.historyLoading) this.loadHistory();
+                if (tab === 'requests' && !this.scen && !this.scenLoading) this.loadScenarios();
             });
 
             await this.loadConfig();
@@ -167,6 +186,147 @@ function appData() {
                 this.loadCandidates();
             }
             if (this.currentTab === 'removed') this.loadHistory();
+            if (this.currentTab === 'requests') this.loadScenarios();
+        },
+
+        // --- Request cleanup ---
+        async loadScenarios(refresh = false) {
+            this.scenLoading = true;
+            try {
+                const response = await fetch('/api/scenarios' + (refresh ? '?refresh=true' : ''));
+                const data = await response.json();
+                if (!response.ok) throw new Error(data.detail || 'Request failed');
+                this.scen = data.data;
+                this.scenRules = JSON.parse(JSON.stringify(data.data.settings));
+                const ids = new Set((this.scen.candidates || []).map(c => c.id));
+                this.scenSelected = this.scenSelected.filter(id => ids.has(id));
+            } catch (error) {
+                console.error('Error loading request cleanup:', error);
+                this.showError(`Failed to load request cleanup: ${error.message}`);
+            } finally {
+                this.scenLoading = false;
+            }
+        },
+        resetScenarioRules() {
+            this.scenRules = JSON.parse(JSON.stringify(this.scen?.settings || {}));
+            this.scenRulesOpen = false;
+        },
+        async saveScenarioRules() {
+            this.config.scenarios = JSON.parse(JSON.stringify(this.scenRules));
+            if (!await this.persistConfig()) return this.showError('Failed to save rules');
+            this.scenRulesOpen = false;
+            this.showSuccess('Rules saved');
+            await this.loadScenarios(true);
+        },
+        scenRuleLabel(rule) {
+            return { requester_finished: 'Requester finished', never_started: 'Never started', requester_gone: 'Requester left', mixed: 'Several reasons' }[rule] || rule;
+        },
+        scenRuleClass(rule) {
+            return {
+                requester_finished: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-300',
+                never_started: 'bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300',
+                requester_gone: 'bg-rose-100 text-rose-800 dark:bg-rose-900/30 dark:text-rose-300',
+            }[rule] || 'bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-300';
+        },
+        scenRuleTabs() {
+            const s = this.scen?.summary || {};
+            const all = Object.values(s).reduce((t, v) => ({ count: t.count + v.count, bytes: t.bytes + v.bytes }), { count: 0, bytes: 0 });
+            const tabs = [{ key: 'all', label: 'All', ...all }];
+            for (const key of ['requester_finished', 'never_started', 'requester_gone', 'mixed']) {
+                if (s[key] && (s[key].count || key !== 'mixed')) tabs.push({ key, label: this.scenRuleLabel(key), ...s[key] });
+            }
+            return tabs;
+        },
+        scenWhat(item) {
+            if (item.library_type === 'movie') return 'Movie';
+            if (item.library_type === 'season') return `Season ${item.season}`;
+            const s = item.seasons || [];
+            return 'Whole series' + (s.length ? ` · ${s.length} season${s.length === 1 ? '' : 's'}` : '');
+        },
+        scenTypeClass(item) {
+            return item.library_type === 'movie' ? 'bg-sky-100 text-sky-800 dark:bg-sky-900/30 dark:text-sky-300'
+                : item.library_type === 'show' ? 'bg-fuchsia-100 text-fuchsia-800 dark:bg-fuchsia-900/30 dark:text-fuchsia-300'
+                : 'bg-violet-100 text-violet-800 dark:bg-violet-900/30 dark:text-violet-300';
+        },
+        scenTotal() {
+            return (this.scen?.candidates || []).reduce((t, c) => t + (c.file_size || 0), 0);
+        },
+        scenFiltered() {
+            let list = this.scen?.candidates || [];
+            if (this.scenRule !== 'all') list = list.filter(c => c.rule === this.scenRule);
+            const q = this.scenQuery.trim().toLowerCase();
+            if (q) list = list.filter(c => c.title.toLowerCase().includes(q) || (c.requesters || []).some(r => r.toLowerCase().includes(q)));
+            const key = this.scenSort, dir = this.scenSortDir === 'asc' ? 1 : -1;
+            const val = c => key === 'requesters' ? (c.requesters || []).join(', ').toLowerCase()
+                : key === 'title' ? `${c.title.toLowerCase()} ${String(c.season ?? '').padStart(3, '0')}` : c[key];
+            return [...list].sort((a, b) => {
+                const x = val(a), y = val(b);
+                if (x == null) return 1;
+                if (y == null) return -1;
+                return x < y ? -dir : x > y ? dir : 0;
+            });
+        },
+        scenSortBy(key) {
+            if (this.scenSort === key) this.scenSortDir = this.scenSortDir === 'asc' ? 'desc' : 'asc';
+            else { this.scenSort = key; this.scenSortDir = ['file_size', 'last_played'].includes(key) ? 'desc' : 'asc'; }
+        },
+        scenIsSelected(id) {
+            return this.scenSelected.includes(id);
+        },
+        scenToggle(id) {
+            const i = this.scenSelected.indexOf(id);
+            if (i !== -1) return this.scenSelected.splice(i, 1);
+            if (this.scenSelected.length >= this.selectionLimit()) return this._limitNotice();
+            this.scenSelected.push(id);
+        },
+        scenToggleAll() {
+            const list = this.scenFiltered(), limit = this.selectionLimit();
+            if (this.scenSelected.length && this.scenSelected.length >= Math.min(list.length, limit)) {
+                this.scenSelected = [];
+            } else {
+                this.scenSelected = list.slice(0, limit).map(c => c.id);
+                if (list.length > limit) this._limitNotice();
+            }
+        },
+        scenSelectedItems() {
+            const byId = new Map((this.scen?.candidates || []).map(c => [c.id, c]));
+            return this.scenSelected.map(id => byId.get(id)).filter(Boolean).sort((a, b) => (b.file_size || 0) - (a.file_size || 0));
+        },
+        scenSelectedBytes() {
+            return this.scenSelectedItems().reduce((t, c) => t + (c.file_size || 0), 0);
+        },
+        scenLabel(c) {
+            return this.titleWithYear(c) + (c.library_type === 'season' ? ` — Season ${c.season}` : c.library_type === 'show' ? ' — whole series' : '');
+        },
+        async reviewScenarioRemoval() {
+            const items = this.scenSelectedItems();
+            const n = items.length;
+            if (!n) return;
+            const bytes = this.scenSelectedBytes();
+            const dry = this.config?.safety?.dry_run;
+            const seasons = items.filter(c => c.library_type === 'season').length;
+            const big = n > 25 || bytes > 500 * 1024 ** 3;
+            const ok = await this.askConfirm({
+                title: `${dry ? 'Simulate removing' : 'Remove'} ${n} item${n === 1 ? '' : 's'}?`,
+                message: dry
+                    ? 'Dry run is set in config.yaml: this only logs what would be removed.'
+                    : 'Movies and whole series are deleted from Radarr/Sonarr with their files. A single season is unmonitored and its files deleted; the rest of the show stays. '
+                      + 'Plex rescans and Seerr is updated afterwards so they can be requested again. Everything is recorded under Removed and can be re-added.',
+                details: [['Items', String(n)], ['Size', this.formatFileSize(bytes)], ...(seasons ? [['Single seasons', String(seasons)]] : [])],
+                list: items.map(c => [this.scenLabel(c), this.formatFileSize(c.file_size), c.id]),
+                listTitle: n > 1 ? 'Selection, largest first' : 'Selection',
+                requireText: big && !dry ? String(n) : '',
+                confirmLabel: dry ? 'Simulate' : `Remove ${n}`,
+                tone: dry ? 'primary' : 'danger',
+            });
+            if (!ok) return;
+            const started = await this.startRemoval({
+                ids: items.map(c => c.id),
+                titles: Object.fromEntries(items.map(c => [c.id, this.scenLabel(c)])),
+                reasons: Object.fromEntries(items.map(c => [c.id, c.reason])),
+                source: 'scenarios',
+            });
+            if (started) this.scenSelected = [];
         },
 
         async loadHistorySummary() {
@@ -394,6 +554,7 @@ function appData() {
             if (media.max_play_count === undefined || media.max_play_count === null) {
                 media.max_play_count = media.require_zero_play_count ? 1 : 0;
             }
+            this.config.overseerr = this.config.overseerr || { enabled: false, url: 'http://localhost:5055', api_key: '' };
             media.filters = media.filters || {};
             if (!Array.isArray(media.filters.protected_keywords)) media.filters.protected_keywords = [];
             if (!Array.isArray(media.filters.protected_genres)) media.filters.protected_genres = [];
@@ -596,6 +757,7 @@ function appData() {
                 this.testConnection('tautulli'),
                 this.testConnection('radarr'),
                 this.testConnection('sonarr'),
+                ...(this.config?.overseerr?.enabled ? [this.testConnection('overseerr')] : []),
             ]);
         },
 
@@ -856,24 +1018,30 @@ function appData() {
             const ids = [...this.selectedCandidates];
             // Titles for the progress panel (the candidate list refreshes underneath it).
             const items = this.candidateStats().items;
-            this.removalTitles = Object.fromEntries(ids.map(id => [id, items.get(id) ? this.titleWithYear(items.get(id)) : id]));
+            const titles = Object.fromEntries(ids.map(id => [id, items.get(id) ? this.titleWithYear(items.get(id)) : id]));
+            if (await this.startRemoval({ ids, titles })) this.selectedCandidates = [];
+        },
+        // Start a background removal job and follow it. Returns true once it started.
+        async startRemoval({ ids, titles = {}, reasons = null, source = 'app' }) {
+            this.removalTitles = titles;
             try {
                 const response = await fetch('/api/remove', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ confirm: true, ids }),
+                    body: JSON.stringify({ confirm: true, ids, reasons, source }),
                 });
                 const data = await response.json();
                 if (!response.ok) {
                     // e.g. over max items per run, or another removal running
                     this.showError(data.detail || 'Removal was refused');
-                    return;
+                    return false;
                 }
-                this.selectedCandidates = [];
                 this.followRemoval();
+                return true;
             } catch (error) {
                 console.error('Error starting removal:', error);
                 this.showError('Failed to start removal');
+                return false;
             }
         },
 
@@ -897,6 +1065,7 @@ function appData() {
                 else this.showSuccess(`Removed ${ok} item(s)`);
                 if (this.history) this.loadHistory(); else this.loadHistorySummary();
                 this.runAnalysis(false);
+                if (this.scen) this.loadScenarios(true);
                 await this.loadCandidates();
                 // Leave the finished summary up briefly before the panel goes away.
                 setTimeout(() => { if (!this.removalJob?.running) this.removalJob = null; }, 4000);

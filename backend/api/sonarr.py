@@ -164,6 +164,25 @@ class SonarrAPI:
         resp.raise_for_status()
         return resp.json() or []
 
+    def get_episodes(self, series_id: int) -> List[Dict[str, Any]]:
+        return self._make_request('episode', params={'seriesId': series_id}) or []
+
+    def set_season_monitored(self, series_id: int, season_number: int, monitored: bool) -> None:
+        """Flip one season's monitoring, and its episodes' with it, so Sonarr neither
+        keeps searching for a removed season nor skips a restored one."""
+        series = self.get_series_by_id(series_id)
+        for s in series.get('seasons') or []:
+            if s.get('seasonNumber') == season_number:
+                s['monitored'] = monitored
+        self._make_request(f'series/{series_id}', method='PUT', json=series)
+        ids = [e['id'] for e in self.get_episodes(series_id) if e.get('seasonNumber') == season_number]
+        if ids:
+            self._make_request('episode/monitor', method='PUT', json={'episodeIds': ids, 'monitored': monitored})
+
+    def delete_episode_files(self, file_ids: List[int]) -> None:
+        if file_ids:
+            self._make_request('episodefile/bulk', method='DELETE', json={'episodeFileIds': file_ids})
+
     def import_files(self, files: List[Dict[str, Any]]) -> Any:
         return self._make_request('command', method='POST',
                                   json={'name': 'ManualImport', 'files': files, 'importMode': 'auto'})

@@ -24,6 +24,8 @@ from backend.api.tautulli import TautulliAPI
 from backend.api.radarr import RadarrAPI
 from backend.api.sonarr import SonarrAPI
 from backend.api.plex import PlexAPI
+from backend.api.overseerr import OverseerrAPI
+from backend.core import scenarios
 from backend.utils.logging_config import setup_logging
 
 setup_logging()
@@ -100,6 +102,12 @@ def get_default_config() -> Dict[str, Any]:
             'delete_files': True,
             'add_to_exclusion': False
         },
+        'overseerr': {
+            'enabled': False,
+            'url': 'http://localhost:5055',
+            'api_key': ''
+        },
+        'scenarios': copy.deepcopy(scenarios.DEFAULTS),
         'safety': {
             # Config-only (no UI toggle): when true, removals are logged, not performed.
             'dry_run': False,
@@ -158,7 +166,9 @@ class AnalysisRequest(BaseModel):
 class RemovalRequest(BaseModel):
     """Model for removal requests."""
     confirm: bool = False
-    ids: Optional[List[str]] = None          # "movie:123" / "show:45" (preferred)
+    ids: Optional[List[str]] = None          # "movie:123" / "show:45" / "season:45:2" (preferred)
+    reasons: Optional[Dict[str, str]] = None  # handle -> why (recorded in the removal history)
+    source: str = 'app'                       # 'app' (filters) | 'scenarios' (request cleanup)
     rating_keys: Optional[List[str]] = None  # legacy Tautulli rating keys
 
 
@@ -452,7 +462,7 @@ def _plex_title_keys(plex_titles: Dict[str, set], tmdb=None, tvdb=None, imdb=Non
 # memory and on later loads fetch only recent rows, skipping ones already counted.
 # A full rebuild every few hours picks up history deleted in Tautulli.
 _WATCH_CACHE: Dict[str, Any] = {"sig": None, "built": 0.0, "movie": None, "show": None,
-                                "row_ids": set(), "max_date": 0}
+                                "row_ids": set(), "max_date": 0, "plays": []}
 _WATCH_LOCK = threading.Lock()
 _WATCH_FULL_REBUILD_SECONDS = 6 * 3600
 # Sessions are logged with their *start* date when they end, so a play can land
@@ -520,6 +530,7 @@ def _refresh_watch_map(tau) -> tuple:
                 continue
             c['row_ids'].add(key)
             _add_play(c['movie'], c['show'], r)
+            _keep_play(c['plays'], r)
             c['max_date'] = max(c['max_date'], int(r.get('date') or 0))
             added += 1
         oldest = int(rows[-1].get('date') or 0) if rows else 0
@@ -547,6 +558,7 @@ def _read_watch_history(tau) -> Dict[str, Any]:
 
     movie_watch: dict = {}
     show_watch: dict = {}
+    plays: List[Dict[str, Any]] = []
     row_ids, max_date = set(), 0
     for rows in pages:
         for r in rows:
@@ -555,10 +567,18 @@ def _read_watch_history(tau) -> Dict[str, Any]:
                 continue  # rows can shift between pages if a play lands mid-read
             row_ids.add(key)
             _add_play(movie_watch, show_watch, r)
+            _keep_play(plays, r)
             max_date = max(max_date, int(r.get('date') or 0))
     if total and not row_ids:
         raise RuntimeError("Tautulli reported plays but returned none")
-    return {'movie': movie_watch, 'show': show_watch, 'row_ids': row_ids, 'max_date': max_date}
+    return {'movie': movie_watch, 'show': show_watch, 'row_ids': row_ids, 'max_date': max_date, 'plays': plays}
+
+
+def _keep_play(plays: List[Dict[str, Any]], r: Dict[str, Any]) -> None:
+    """Keep who-watched-what detail per play, for the request cleanup scenarios."""
+    p = scenarios.compact_play(r)
+    if p:
+        plays.append(p)
 
 
 def _store_watch_map(sig, data: Dict[str, Any]) -> None:
@@ -1004,7 +1024,8 @@ _REMOVAL_LOCK = threading.Lock()
 _REMOVAL_JOB: Dict[str, Any] = {}
 
 
-def _start_removal_job(remover: MediaRemover, ids: List[str]) -> Optional[str]:
+def _start_removal_job(remover: MediaRemover, ids: List[str], reasons: Optional[Dict[str, str]] = None,
+                       source: str = 'app') -> Optional[str]:
     with _REMOVAL_LOCK:
         if _REMOVAL_JOB.get('running'):
             return None
@@ -1031,16 +1052,170 @@ def _start_removal_job(remover: MediaRemover, ids: List[str]) -> Optional[str]:
             except Exception as e:
                 logger.error(f"Removal history unavailable, continuing without it: {e}")
                 history = None
-            success = remover.remove_by_ids(ids, history=history, watch=watch_for, progress=progress)
+            success = remover.remove_by_ids(ids, history=history, watch=watch_for, progress=progress,
+                                            reasons=reasons, source=source)
         except Exception as e:
             logger.error(f"Removal job failed: {e}", exc_info=True)
         finally:
             _CATALOG_CACHE['items'] = None   # the preview must not show what was just removed
+            _SCENARIO_CACHE['data'] = None
             with _REMOVAL_LOCK:
                 _REMOVAL_JOB.update(running=False, current=None, success=success, finished=time.time())
+        paths = [p for p in dict.fromkeys(getattr(remover, 'removed_paths', []) or []) if p]
+        if paths and not remover.config.get('safety', {}).get('dry_run'):
+            _after_removal(remover.config, paths)
 
     threading.Thread(target=run, name=f"removal-{job_id}", daemon=True).start()
     return job_id
+
+
+# Seerr's availability sync only marks an item (or season) deleted once it's gone
+# from both Sonarr/Radarr and Plex, and Plex only notices after a rescan.
+_SEERR_SYNC_DELAY_SECONDS = 90
+
+
+def _after_removal(config: Dict[str, Any], paths: List[str]) -> None:
+    """After a removal: have Plex rescan the affected folders, then run Seerr's
+    availability sync so removed items (and seasons) can be requested again."""
+    try:
+        url, token = os.environ.get('PLEX_URL'), _read_plex_token()
+        if url and token:
+            plex = PlexAPI(url, token)
+            scanned = sum(1 for path in paths if _try(lambda: plex.scan_path(path), f"Plex rescan of {path}"))
+            logger.info(f"Asked Plex to rescan {scanned}/{len(paths)} removed folder(s)")
+    except Exception as e:
+        logger.warning(f"Plex rescan after removal failed: {e}")
+    ov = config.get('overseerr') or {}
+    if not ov.get('enabled'):
+        return
+    time.sleep(_SEERR_SYNC_DELAY_SECONDS)
+    try:
+        OverseerrAPI(ov['url'], ov['api_key']).run_job('availability-sync')
+        logger.info("Started Seerr's availability sync so removed items can be requested again")
+    except Exception as e:
+        logger.warning(f"Could not start Seerr's availability sync: {e}")
+
+
+def _try(fn, what: str) -> bool:
+    try:
+        return bool(fn())
+    except Exception as e:
+        logger.warning(f"{what} failed: {e}")
+        return False
+
+
+# --- Request cleanup scenarios ---
+
+_PLEX_USERS: Dict[str, Any] = {'loaded': 0.0, 'ids': None, 'owner': None}
+_PLEX_USERS_TTL_SECONDS = 600
+
+
+def _load_plex_users() -> tuple:
+    """(ids of everyone the server is shared with, owner id), cached briefly.
+    Raises if plex.tv can't be read - callers must not treat that as 'nobody'."""
+    c = _PLEX_USERS
+    if c['ids'] is None or time.time() - c['loaded'] > _PLEX_USERS_TTL_SECONDS:
+        url, token = os.environ.get('PLEX_URL'), _read_plex_token()
+        if not url or not token:
+            raise RuntimeError("PLEX_URL and PLEX_TOKEN_FILE must be set")
+        plex = PlexAPI(url, token)
+        c.update(ids=plex.get_shared_user_ids(), owner=plex.get_owner_id(), loaded=time.time())
+    return c['ids'], c['owner']
+
+
+# When each season's files arrived needs one Sonarr call per series; cache per
+# series and re-read only when its size on disk changes.
+_SEASON_ADDED: Dict[int, tuple] = {}   # series id -> (size on disk, {season: epoch})
+
+
+def _season_added(sonarr: SonarrAPI, series: List[Dict[str, Any]]) -> Dict[int, Dict[int, int]]:
+    from concurrent.futures import ThreadPoolExecutor
+
+    def size(s):
+        return (s.get('statistics') or {}).get('sizeOnDisk') or 0
+
+    stale = [s for s in series if (_SEASON_ADDED.get(s['id']) or (None,))[0] != size(s)]
+
+    def load(s):
+        first: Dict[int, int] = {}
+        for f in sonarr.get_episode_files(s['id']):
+            when = scenarios.iso_epoch(f.get('dateAdded'))
+            n = f.get('seasonNumber')
+            if when and n is not None and (n not in first or when < first[n]):
+                first[n] = when
+        _SEASON_ADDED[s['id']] = (size(s), first)
+
+    if stale:
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            list(pool.map(lambda s: _try(lambda: load(s) or True, f"Episode files of series {s['id']}"), stale))
+    return {s['id']: (_SEASON_ADDED.get(s['id']) or (None, {}))[1] for s in series}
+
+
+_SCENARIO_CACHE: Dict[str, Any] = {'data': None, 'ts': 0.0}
+_SCENARIO_TTL_SECONDS = 120
+
+
+def _overseerr(config: Dict[str, Any]) -> Optional[OverseerrAPI]:
+    ov = config.get('overseerr') or {}
+    return OverseerrAPI(ov['url'], ov['api_key']) if ov.get('enabled') and ov.get('url') and ov.get('api_key') else None
+
+
+@app.get("/api/scenarios")
+def scenario_candidates(refresh: bool = False):
+    """Removal candidates from the request cleanup scenarios (see core/scenarios.py)."""
+    from concurrent.futures import ThreadPoolExecutor
+    config = load_config()
+    settings = scenarios.settings_from(config)
+    seerr = _overseerr(config)
+    if not seerr:
+        return {"success": True, "data": {"configured": False, "settings": settings}}
+    cached = _SCENARIO_CACHE
+    if not refresh and cached['data'] and cached.get('settings') == settings \
+            and time.time() - cached['ts'] < _SCENARIO_TTL_SECONDS:
+        return {"success": True, "data": cached['data']}
+    try:
+        sonarr = SonarrAPI(config['sonarr']['url'], config['sonarr']['api_key']) if config.get('sonarr', {}).get('enabled') else None
+        radarr = RadarrAPI(config['radarr']['url'], config['radarr']['api_key']) if config.get('radarr', {}).get('enabled') else None
+        warnings: List[str] = []
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            f_req = pool.submit(seerr.get_requests)
+            f_series = pool.submit(sonarr.get_series) if sonarr else None
+            f_movies = pool.submit(radarr.get_movies) if radarr else None
+            f_watch = pool.submit(_load_watch_map, config)
+            f_plex = pool.submit(_load_plex_titles)
+            f_users = pool.submit(_load_plex_users)
+            requests_ = f_req.result()
+            series = f_series.result() if f_series else []
+            movies = f_movies.result() if f_movies else []
+            f_watch.result()
+            plex_titles = f_plex.result()
+            try:
+                active_users, owner_id = f_users.result()
+            except Exception as e:
+                # Without the friends list everyone would look gone: switch that rule off.
+                logger.warning(f"Could not read the Plex friends list: {e}")
+                warnings.append("Couldn't read the Plex friends list, so 'Requester no longer has access' is off for now.")
+                settings = {**settings, 'requester_gone': {**settings['requester_gone'], 'enabled': False}}
+                active_users, owner_id = set(), None
+        wanted = {(r.get('media') or {}).get('tvdbId') for r in requests_ if r.get('type') == 'tv'}
+        season_added = _season_added(sonarr, [s for s in series if s.get('tvdbId') in wanted]) if sonarr else {}
+        plays = list(_WATCH_CACHE.get('plays') or [])
+        found = scenarios.find_candidates(
+            requests_, series, movies, season_added, plays, plex_titles, active_users, owner_id,
+            settings, int(time.time()),
+            protected_keywords=((config.get('media') or {}).get('filters') or {}).get('protected_keywords') or [],
+            poster=poster_url)
+        summary = {rule: {'count': 0, 'bytes': 0} for rule in (*scenarios.RULE_ORDER, 'mixed')}
+        for c in found:
+            summary[c['rule']]['count'] += 1
+            summary[c['rule']]['bytes'] += c['file_size'] or 0
+        data = {"configured": True, "candidates": found, "summary": summary, "settings": settings,
+                "warnings": warnings, "requests": len(requests_), "built_at": int(time.time())}
+        _SCENARIO_CACHE.update(data=data, ts=time.time(), settings=scenarios.settings_from(config))
+        return {"success": True, "data": data}
+    except Exception as e:
+        logger.error(f"Error building request cleanup candidates: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
 
 
 @app.get("/api/remove/status")
@@ -1086,7 +1261,8 @@ async def remove_media(request: RemovalRequest):
         remover = MediaRemover(config)
         if use_ids:
             # Runs in the background; the UI follows it via /api/remove/status.
-            job = _start_removal_job(remover, request.ids)
+            job = _start_removal_job(remover, request.ids, request.reasons,
+                                     'scenarios' if request.source == 'scenarios' else 'app')
             if job is None:
                 raise HTTPException(status_code=409, detail="A removal is already running")
             return {"success": True, "job": job}
@@ -1235,6 +1411,19 @@ async def test_tautulli():
         return {"success": True, "message": f"Connected \u2014 {count} librar{'ies' if count != 1 else 'y'} found"}
     except Exception as e:
         logger.warning(f"Tautulli connection test failed: {e}")
+        return {"success": False, "message": str(e)}
+
+
+@app.get("/api/test/overseerr")
+def test_overseerr():
+    """Test the Overseerr/Seerr connection using saved config."""
+    try:
+        config = load_config()
+        ov = config.get('overseerr') or {}
+        version = OverseerrAPI(ov.get('url') or '', ov.get('api_key') or '').status().get('version', 'unknown')
+        return {"success": True, "message": f"Connected \u2014 v{version}"}
+    except Exception as e:
+        logger.warning(f"Overseerr connection test failed: {e}")
         return {"success": False, "message": str(e)}
 
 

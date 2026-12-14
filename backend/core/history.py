@@ -58,7 +58,9 @@ CREATE TABLE IF NOT EXISTS removals (
     readd_at     TEXT,
     new_arr_id   INTEGER,
     restored_at  TEXT,                   -- when the re-added item had files in the library again
-    poster       TEXT                    -- poster thumbnail URL (TMDB/TVDB)
+    poster       TEXT,                   -- poster thumbnail URL (TMDB/TVDB)
+    season       INTEGER,                -- set when only this season of the show was removed
+    reason       TEXT                    -- why it went (cleanup scenario), when known
 );
 CREATE TABLE IF NOT EXISTS releases (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -110,6 +112,10 @@ class HistoryStore:
                 c.execute("ALTER TABLE removals ADD COLUMN restored_at TEXT")
             if 'poster' not in cols:
                 c.execute("ALTER TABLE removals ADD COLUMN poster TEXT")
+            if 'season' not in cols:
+                c.execute("ALTER TABLE removals ADD COLUMN season INTEGER")
+            if 'reason' not in cols:
+                c.execute("ALTER TABLE removals ADD COLUMN reason TEXT")
 
     @contextmanager
     def _conn(self):
@@ -137,7 +143,7 @@ class HistoryStore:
     def add_removal(self, batch_id: str, record: Dict[str, Any], status: str = 'pending',
                     removed_at: Optional[str] = None) -> int:
         cols = ('media_type', 'arr_id', 'title', 'year', 'tmdb_id', 'tvdb_id', 'imdb_id', 'path',
-                'size_bytes', 'quality', 'last_played', 'play_count', 'capture_note', 'poster')
+                'size_bytes', 'quality', 'last_played', 'play_count', 'capture_note', 'poster', 'season', 'reason')
         with self._conn() as c:
             cur = c.execute(
                 f"INSERT INTO removals(batch_id, removed_at, status, readd_json, {', '.join(cols)}) "
@@ -423,6 +429,20 @@ def capture_series(sonarr, series_id: int) -> Dict[str, Any]:
     return record
 
 
+def capture_season(sonarr, series_id: int, season: int) -> Dict[str, Any]:
+    """Snapshot one season of a Sonarr series (must run BEFORE its files are deleted).
+    The re-add spec keeps the whole series' settings plus the season, so a re-add
+    works whether or not the series is still in Sonarr by then."""
+    record = capture_series(sonarr, series_id)
+    sr_seasons = sonarr.get_series_by_id(series_id).get('seasons') or []
+    stats = next((s.get('statistics') or {} for s in sr_seasons if s.get('seasonNumber') == season), {})
+    record['season'] = season
+    record['size_bytes'] = stats.get('sizeOnDisk')
+    record['readd']['seasonNumber'] = season
+    record['releases'] = [dict(r, seasons=[season]) for r in record['releases'] if season in (r.get('seasons') or [])]
+    return record
+
+
 def minimal_record(media_type: str, arr_id: int, error: Exception) -> Dict[str, Any]:
     return {'media_type': media_type, 'arr_id': arr_id, 'title': f'{media_type} #{arr_id}',
             'capture_note': f'capture failed: {error}', 'readd': {}, 'releases': []}
@@ -465,7 +485,15 @@ def refresh_in_flight(store: HistoryStore, rows: List[Dict[str, Any]], radarr, s
             elif row['media_type'] == 'show' and sonarr:
                 item = sonarr.get_series_by_id(aid)
                 queue = sonarr._make_request('queue', params={'seriesIds': aid, 'pageSize': 500})
-                has_files = (item.get('statistics') or {}).get('episodeFileCount', 0) > 0
+                if row.get('season') is not None:
+                    # Other seasons never left: only this one's files count, and only its downloads.
+                    stats = next((s.get('statistics') or {} for s in item.get('seasons') or []
+                                  if s.get('seasonNumber') == row['season']), {})
+                    has_files = stats.get('episodeFileCount', 0) > 0
+                    queue = {'records': [q for q in (queue or {}).get('records') or []
+                                         if q.get('seasonNumber') == row['season']]}
+                else:
+                    has_files = (item.get('statistics') or {}).get('episodeFileCount', 0) > 0
             else:
                 continue
             records = (queue or {}).get('records') or []
@@ -758,8 +786,12 @@ def readd_series(sonarr, rec: Dict[str, Any]) -> Tuple[str, List[str], Optional[
     spec = rec['readd']
     log = []
     series = sonarr.find_series_by_tvdb(spec['tvdbId'])
+    only_season = spec.get('seasonNumber')
     if series:
         log.append(f"Already in Sonarr (id {series['id']})")
+        if only_season is not None:
+            sonarr.set_season_monitored(series['id'], only_season, True)
+            log.append(f"Monitoring season {only_season} again")
     else:
         payload = sonarr.lookup_series_by_tvdb(spec['tvdbId'])
         if not payload:
@@ -820,8 +852,12 @@ def readd_series(sonarr, rec: Dict[str, Any]) -> Tuple[str, List[str], Optional[
     # that was only partly delivered is safe and fills the gaps.
     to_search = sorted(missed)
     if not rec['releases']:
-        sonarr.search_seasons(sid, [])
-        log.append("No stored releases - started Sonarr's automatic search for the whole series")
+        if only_season is not None:
+            sonarr.search_seasons(sid, [only_season])
+            log.append(f"No stored release - started Sonarr's automatic search for season {only_season}")
+        else:
+            sonarr.search_seasons(sid, [])
+            log.append("No stored releases - started Sonarr's automatic search for the whole series")
         return 'searching', log, sid
     if to_search:
         sonarr.search_seasons(sid, to_search)
