@@ -52,7 +52,7 @@ def run(requests, shows=(), movies=(), plays=(), active=(ALICE, BOB), settings=N
         season_added=None, keywords=()):
     return scenarios.find_candidates(
         list(requests), list(shows), list(movies), season_added or {1: {1: NOW - 150 * DAY, 2: NOW - 150 * DAY}},
-        list(plays), keys, set(active), OWNER, settings or scenarios.settings_from({}), NOW,
+        list(plays), keys, active if isinstance(active, dict) else {u: {'movie', 'show'} for u in active}, OWNER, settings or scenarios.settings_from({}), NOW,
         protected_keywords=keywords)
 
 
@@ -171,6 +171,19 @@ class RequesterGone(unittest.TestCase):
         r = request(GONE, tvdb=500, seasons=[1], days_ago=5)
         r['requestedBy']['plexId'] = None
         self.assertEqual(run([r], [series()], season_added={1: {1: NOW - 5 * DAY}}), [])
+
+    def test_friend_with_no_libraries_is_gone(self):
+        out = run([request(GONE, tmdb=900)], movies=[movie()], active={ALICE: {'movie', 'show'}, GONE: set()})
+        self.assertEqual([c['rule'] for c in out], ['requester_gone'])
+
+    def test_access_is_per_library(self):
+        # Lost TV but kept Movies: the show request goes, the movie request stays.
+        access = {ALICE: {'movie', 'show'}, GONE: {'movie'}}
+        out = run([request(GONE, tvdb=500, seasons=[1]), request(GONE, tmdb=900)], [series()], [movie()],
+                  plays=[ep(GONE, 1, 1, 300)] + [mv(GONE, 300)], active=access)
+        # The movie request still has an active requester, who finished it.
+        self.assertEqual(sorted((c['library_type'], c['rule']) for c in out),
+                         [('movie', 'requester_finished'), ('show', 'requester_gone')])
 
     def test_rule_can_be_switched_off(self):
         settings = scenarios.settings_from({'scenarios': {'requester_gone': {'enabled': False}}})

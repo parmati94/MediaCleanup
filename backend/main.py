@@ -1110,21 +1110,21 @@ def _try(fn, what: str) -> bool:
 
 # --- Request cleanup scenarios ---
 
-_PLEX_USERS: Dict[str, Any] = {'loaded': 0.0, 'ids': None, 'owner': None}
+_PLEX_USERS: Dict[str, Any] = {'loaded': 0.0, 'access': None, 'owner': None}
 _PLEX_USERS_TTL_SECONDS = 600
 
 
 def _load_plex_users() -> tuple:
-    """(ids of everyone the server is shared with, owner id), cached briefly.
+    """({user id: library types they can see}, owner id), cached briefly.
     Raises if plex.tv can't be read - callers must not treat that as 'nobody'."""
     c = _PLEX_USERS
-    if c['ids'] is None or time.time() - c['loaded'] > _PLEX_USERS_TTL_SECONDS:
+    if c['access'] is None or time.time() - c['loaded'] > _PLEX_USERS_TTL_SECONDS:
         url, token = os.environ.get('PLEX_URL'), _read_plex_token()
         if not url or not token:
             raise RuntimeError("PLEX_URL and PLEX_TOKEN_FILE must be set")
         plex = PlexAPI(url, token)
-        c.update(ids=plex.get_shared_user_ids(), owner=plex.get_owner_id(), loaded=time.time())
-    return c['ids'], c['owner']
+        c.update(access=plex.get_library_access(), owner=plex.get_owner_id(), loaded=time.time())
+    return c['access'], c['owner']
 
 
 # When each season's files arrived needs one Sonarr call per series; cache per
@@ -1188,16 +1188,16 @@ def _scenario_inputs(config: Dict[str, Any], seerr: OverseerrAPI, refresh: bool)
         f_watch.result()
         plex_titles = f_plex.result()
         try:
-            active_users, owner_id = f_users.result()
+            access, owner_id = f_users.result()
         except Exception as e:
             logger.warning(f"Could not read the Plex friends list: {e}")
             users_error = str(e)
-            active_users, owner_id = set(), None
+            access, owner_id = {}, None
     wanted = {(r.get('media') or {}).get('tvdbId') for r in requests_ if r.get('type') == 'tv'}
     season_added = _season_added(sonarr, [s for s in series if s.get('tvdbId') in wanted]) if sonarr else {}
     inputs = {'requests': requests_, 'series': series, 'movies': movies, 'season_added': season_added,
               'plays': list(_WATCH_CACHE.get('plays') or []), 'plex_titles': plex_titles,
-              'active_users': active_users, 'owner_id': owner_id, 'users_error': users_error,
+              'access': access, 'owner_id': owner_id, 'users_error': users_error,
               'built_at': int(time.time())}
     _SCENARIO_CACHE.update(data=inputs, ts=time.time())
     return inputs
@@ -1207,11 +1207,11 @@ def _judge_scenarios(inputs: Dict[str, Any], settings: Dict[str, Any], config: D
     warnings: List[str] = []
     if inputs['users_error']:
         # Without the friends list everyone would look gone: switch that rule off.
-        warnings.append("Couldn't read the Plex friends list, so 'Requester no longer has access' is off for now.")
+        warnings.append("Couldn't read Plex library sharing, so 'Requester left' is off for now.")
         settings = {**settings, 'requester_gone': {**settings['requester_gone'], 'enabled': False}}
     found = scenarios.find_candidates(
         inputs['requests'], inputs['series'], inputs['movies'], inputs['season_added'], inputs['plays'],
-        inputs['plex_titles'], inputs['active_users'], inputs['owner_id'], settings, int(time.time()),
+        inputs['plex_titles'], inputs['access'], inputs['owner_id'], settings, int(time.time()),
         protected_keywords=(((config.get('media') or {}).get('filters') or {}).get('protected_keywords') or []
                             if settings.get('apply_protected_keywords', True) else []),
         poster=poster_url)

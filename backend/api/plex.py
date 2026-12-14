@@ -65,12 +65,26 @@ class PlexAPI:
                 return True
         return False
 
-    def get_shared_user_ids(self) -> Set[int]:
-        """Plex user ids of everyone the server is currently shared with (plex.tv's
-        friends list). Pending invites are not included."""
-        response = self.session.get(f"{PLEX_TV}/api/users", timeout=30, headers={'Accept': 'application/xml'})
+    def get_library_access(self) -> Dict[int, Set[str]]:
+        """{Plex user id: library types they can see on this server, e.g. {'movie', 'show'}}
+        for everyone it's shared with. Users missing here have no access at all;
+        pending invites aren't included. Read from plex.tv's per-library share list,
+        so a friend with every library un-shared has no access."""
+        identity = self.session.get(f"{self.url}/identity", timeout=30)
+        identity.raise_for_status()
+        machine = identity.json()['MediaContainer']['machineIdentifier']
+        response = self.session.get(f"{PLEX_TV}/api/servers/{machine}/shared_servers", timeout=30,
+                                    headers={'Accept': 'application/xml'})
         response.raise_for_status()
-        return {int(u.get('id')) for u in ET.fromstring(response.content).iter('User') if u.get('id')}
+        # Each entry also carries the user's access token: only the library flags are kept.
+        access: Dict[int, Set[str]] = {}
+        for share in ET.fromstring(response.content).iter('SharedServer'):
+            if not share.get('userID') or not share.get('acceptedAt') or share.get('acceptedAt') == '0':
+                continue
+            types = {s.get('type') for s in share.findall('Section') if s.get('shared') == '1' and s.get('type')}
+            if types:
+                access[int(share.get('userID'))] = types
+        return access
 
     def get_owner_id(self) -> Optional[int]:
         response = self.session.get(f"{PLEX_TV}/api/v2/user", timeout=30)

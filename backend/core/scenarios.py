@@ -135,7 +135,7 @@ def _ago(now: int, epoch: Optional[int]) -> str:
 
 
 def judge(target: _Target, plays: List[Dict[str, Any]], unit_count: int, available_at: Optional[int],
-          active_users: Set[int], owner_id: Optional[int], settings: Dict[str, Any], now: int,
+          access: Dict[int, Set[str]], owner_id: Optional[int], settings: Dict[str, Any], now: int,
           unit: str, show_plays: Iterable[Dict[str, Any]] = ()) -> Optional[Dict[str, Any]]:
     """Decide whether one requested movie/season qualifies. `unit_count` is the
     number of episodes on disk (1 for a movie); `show_plays` are the plays of every
@@ -150,9 +150,12 @@ def judge(target: _Target, plays: List[Dict[str, Any]], unit_count: int, availab
     show_watchers = {p['user'] for p in show_plays
                      if p['date'] >= recent and (p['pct'] >= min_pct or p['watched'] >= 1)}
 
+    library = 'movie' if unit == 'movie' else 'show'
+
     def active(u) -> bool:
-        # Requesters Seerr can't tie to a Plex account are assumed to still have access.
-        return not isinstance(u, int) or u == owner_id or u in active_users
+        # Still able to see the library this is in. Requesters Seerr can't tie to a
+        # Plex account are assumed to still have access.
+        return not isinstance(u, int) or u == owner_id or library in access.get(u, ())
 
     active_req = {u for u in target.requesters if active(u)}
     info = {'last_played': last_play, 'viewers': len(viewers), 'available_at': available_at}
@@ -167,7 +170,7 @@ def judge(target: _Target, plays: List[Dict[str, Any]], unit_count: int, availab
     if rule['enabled'] and target.requesters and not active_req:
         n = len(real)
         return {**info, 'rule': 'requester_gone',
-                'reason': f"no Plex access · {n} play{'' if n == 1 else 's'}"}
+                'reason': f"no library access · {n} play{'' if n == 1 else 's'}"}
 
     rule = settings['requester_finished']
     if rule['enabled'] and active_req and last_play and now - last_play >= rule['days_since_last_play'] * DAY:
@@ -200,7 +203,7 @@ def _series_reason(seasons: List[Dict[str, Any]], rules: Set[str], now: int) -> 
     if rules == {'never_started'}:
         return f"0 plays · {count}"
     if rules == {'requester_gone'}:
-        return f"no Plex access · {count}"
+        return f"no library access · {count}"
     labels = {'requester_finished': 'finished', 'never_started': 'never started', 'requester_gone': 'requester left'}
     return ' · '.join(f"S{c['season']} {labels[c['rule']]}" for c in seasons)
 
@@ -212,7 +215,7 @@ def _protected(title: str, keywords: Iterable[str]) -> bool:
 
 def find_candidates(requests: List[Dict[str, Any]], series: List[Dict[str, Any]], movies: List[Dict[str, Any]],
                     season_added: Dict[int, Dict[int, int]], plays: List[Dict[str, Any]],
-                    plex_keys: Dict[str, Dict[str, Set[str]]], active_users: Set[int],
+                    plex_keys: Dict[str, Dict[str, Set[str]]], access: Dict[int, Set[str]],
                     owner_id: Optional[int], settings: Dict[str, Any], now: int,
                     protected_keywords: Iterable[str] = (),
                     poster=lambda images: None) -> List[Dict[str, Any]]:
@@ -289,7 +292,7 @@ def find_candidates(requests: List[Dict[str, Any]], series: List[Dict[str, Any]]
         if not m.get('hasFile') or _protected(m.get('title'), protected_keywords):
             continue
         added = iso_epoch((m.get('movieFile') or {}).get('dateAdded'))
-        verdict = judge(target, movie_plays.get(tmdb, []), 1, added, active_users, owner_id, settings, now, 'movie')
+        verdict = judge(target, movie_plays.get(tmdb, []), 1, added, access, owner_id, settings, now, 'movie')
         if verdict:
             out.append({**verdict, 'id': f"movie:{m['id']}", 'library_type': 'movie', 'arr_id': m['id'],
                         'title': m.get('title') or '', 'year': m.get('year'), 'season': None,
@@ -306,7 +309,7 @@ def find_candidates(requests: List[Dict[str, Any]], series: List[Dict[str, Any]]
         if not files or _protected(s.get('title'), protected_keywords):
             continue
         verdict = judge(target, show_plays.get((tvdb, n), []), files, (season_added.get(s['id']) or {}).get(n),
-                        active_users, owner_id, settings, now, 'season', all_show_plays.get(tvdb, ()))
+                        access, owner_id, settings, now, 'season', all_show_plays.get(tvdb, ()))
         if verdict:
             by_series.setdefault(s['id'], []).append({
                 **verdict, 'id': f"season:{s['id']}:{n}", 'library_type': 'season', 'arr_id': s['id'],
